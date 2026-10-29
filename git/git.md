@@ -90,6 +90,8 @@ git log #查看历史提交
 git log --oneline   # 简略信息
 git log -p  # 详细信息
 
+git show commitID  #查看某次提交的详细信息
+
 git ls-files #查看暂存区文件
 ```
 

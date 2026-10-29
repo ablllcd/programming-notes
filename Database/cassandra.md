@@ -166,38 +166,29 @@ cqlsh -u [username] # 通过交互输入密码
 ```
 
 ### KeySpace 相关
-**创建键空间：**
+**CRUD操作**
 ```sql
 CREATE KEYSPACE my_keyspace WITH REPLICATION = {
     'class': 'SimpleStrategy',
     'replication_factor': 3
 };
-```
-
-**查看键空间：**
-```sql
 DESCRIBE KEYSPACES;
-```
-
-**使用键空间：**
-```sql
 USE my_keyspace;
 ```
 
+
 ### Table 相关
-**创建表：**
+**CRUD操作：**
 ```sql
 CREATE TABLE my_keyspace.users (
     user_id UUID PRIMARY KEY,
     name TEXT,
     age INT
-);
-```
+);  # 创建表
 
-**查看表：**
-```sql
 DESCRIBE TABLES;   # 查看所有表
 DESCRIBE TABLE my_keyspace.users; # 查看表结构
+DROP TABLE my_keyspace.users;  # 删除表
 ```
 
 ### Row 相关

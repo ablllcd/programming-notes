@@ -1055,7 +1055,7 @@ LocalVariableTable:
 * 如果开启了偏向锁（默认开启），那么对象创建后，MarkWord 值为 0x05 即最后 3 位为 101，thread、epoch、age 都为 0
 * 偏向锁是默认是延迟的，不会在程序启动时立即生效，如果想避免延迟，可以加 VM 参数 `-XX:BiasedLockingStartupDelay=0` 来禁用延迟。JDK 8 延迟 4s 开启偏向锁原因：在刚开始执行代码时，会有好多线程来抢锁，如果开偏向锁效率反而降低
 
-* 当一个对象已经计算过 hashCode，就再也无法进入偏向状态了
+* 当一个对象已经计算过 hashCode，就再也无法进入偏向状态了 （因为添加偏向锁的话，MarkWord 中存储了thread，而原本markdown的信息直接丢弃）
 * 添加 VM 参数 `-XX:-UseBiasedLocking` 禁用偏向锁
 
 撤销偏向锁的状态：

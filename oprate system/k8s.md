@@ -448,7 +448,7 @@ Service 的本质是一个负载均衡器，它将流量随机或按策略分发
 
 #### 6. Endpoint 与 EndpointSlice
 
-当 Service 通过 Selector 匹配到 Pod 后，Kubernetes 会自动创建对应的 **Endpoint**（或 **EndpointSlice**，新版默认）资源，记录所有后端 Pod 的 IP 和端口：
+当 Service 通过 Selector 匹配到 Pod 后，Kubernetes 会自动创建对应的 **Endpoint**（或 **EndpointSlice**，新版默认）资源，记录该 Service 下的所有 Pod 的 IP 和端口：
 
 ```bash
 # 查看 Service 对应的 Endpoint
@@ -459,7 +459,7 @@ NAME         ENDPOINTS                          AGE
 my-app-svc   10.0.1.2:8080,10.0.1.5:8080,10.0.1.9:8080   5m
 ```
 
-这里Service 的ClusterIP 是虚拟IP,只供Cluster内访问; 而Endpoints中的IP是实际物理Pod的IP。当客户端 (Pod) 访问Service的CLuster IP时，kube-proxy会根据Endpoint列表将流量转发到对应的Pod上。
+这里Service 的ClusterIP 是虚拟IP,只供Cluster内访问; 而Endpoints中的IP是该service下Pod的IP。当客户端访问Service的CLuster IP时，kube-proxy会根据Endpoint列表将流量转发到对应的Pod上。
 
 **流量转发流程**：
 
@@ -497,7 +497,30 @@ subsets:
       - port: 3306
 ```
 
+#### 8. kube-proxy 在service中的作用
 
+添加了 Service 后，kube-proxy 会在每个节点上创建相应的 iptables 或 IPVS 规则（根据etcd中endpoint配置），实现 Service 到 Pod 的流量转发。 iptables/IPVS 是运行在节点的内核态中的，它们会拦截发往 Service ClusterIP 的流量，并根据 Endpoint 列表将流量转发到后端 Pod。
+
+#### 9. 为什么 NodePort 可以被外部访问
+ 
+我的理解是，NodePort 是在 ClusterIP 的完整转发链路上，多了一条“入口规则”。
+
+上边说了，kube-proxy 会在每个节点上创建 iptables/IPVS 规则，将发往 Service ClusterIP 的流量转发到后端 Pod。而 NodePort 在iptables/IPVS 中除了添加clusterip-pod的转发规则外，还添加了从节点 IP 和端口到 ClusterIP 的转发规则。
+
+在 iptables 模式下，kube-proxy 为 Service 生成的规则是分层的：
+
+**ClusterIP 类型的规则链大致是：**
+
+  * KUBE-SERVICES 链：匹配目标为 ClusterIP 的流量，跳转到对应的 KUBE-SVC-xxx 链。
+  * KUBE-SVC-xxx 链：做负载均衡，按概率跳转到某个 KUBE-SEP-xxx 链。
+  * KUBE-SEP-xxx 链：执行 DNAT，把目标地址改写成具体的 Pod IP:Port。
+
+NodePort 类型会额外多出一条规则（通常在 KUBE-NODEPORTS 链里）：
+  * 匹配目标为节点 IP 上的 NodePort 端口的流量，然后跳转到同一个 KUBE-SVC-xxx 链。
+
+**添加 NodePort的流程**
+1. 你创建 type: NodePort 的 Service（比如 80:30080），这个信息被写到 apiserver 里。
+2. 每台节点上的 kube-proxy 都盯着 apiserver。它看到这个 Service 后，就在自己这台节点上把 30080 端口变成该 Service 的入口，并更新 iptables/IPVS 规则。
 
 
 ### Namespace的作用
