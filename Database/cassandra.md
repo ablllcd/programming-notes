@@ -153,6 +153,88 @@ VALUES (uuid(), {
 
 > **Cassandra 的底层存储模型是无模式的（列名本身就是数据），但 CQL 作为上层查询语言，为了提供类型安全、查询优化和易用性，选择了一个折中方案——要求定义静态列的 Schema，同时保留 ALTER TABLE 和集合类型来维持灵活性。**
 
+## Cassandra 索引
+
+Cassandra 的数据只按主键（分区键 + 聚簇列）组织：给出分区键能直接定位到某台机器上的数据，**其他列在存储里没有任何位置信息**。
+
+所以下面三种写法的命运完全不同：
+
+```sql
+SELECT * FROM users;                 -- 合法，全表读一遍
+SELECT * FROM users WHERE id = 1;    -- 合法，直接定位
+SELECT * FROM users WHERE age > 20;  -- 默认报错！
+```
+
+报错内容：
+
+```
+Cannot execute this query as it might involve data filtering and thus may have
+unpredictable performance. If you want to execute this query despite the
+performance unpredictability, use ALLOW FILTERING
+```
+
+注意两点：
+
+- **全量扫描不是做不到，而是不让你在不知情的情况下踩坑。** 加上 `ALLOW FILTERING` 就能跑，只是它的代价和「数据总量」成正比，而不是和「结果量」成正比。
+- `SELECT *` 和 `WHERE age > 20` 都要扫全表，但前者被允许、后者被拒。区别不在「扫多少」，而在「是否需要边扫边筛」——后者 Cassandra 无法预估会筛掉多少，也就无法预估代价，于是要求你显式签字。
+
+### SAI 存储附加索引
+
+SAI（Storage Attached Index，存储附加索引）是 Cassandra 5.0 引入的索引实现，可以理解为**每个数据文件自带一张小目录**：
+
+- 不另开一本总账，而是在写 Memtable / flush 成 SSTable 时，顺手把索引写到数据旁边
+- 数据文件删了、搬走了，索引跟着删、跟着搬，不用单独维护、不用重建
+- 查询时把各个文件的索引合起来看，只读命中的那几行
+
+**为什么加了 SAI 就能查 age**：不是这个条件变得合法了，而是多了一个能按 age 定位的结构。查询从「每台机器把每个分区的每一行都翻出来逐行判断」变成「先查索引拿到命中行的位置，再按位置取那几行」。
+
+老索引做不到、SAI 能做到的：
+
+| 能力 | 老二级索引 2i | SAI |
+| --- | --- | --- |
+| 磁盘开销 | 大（额外存一份） | 只比原数据多 20~35% |
+| 数值范围查询 | 差 | 好 |
+| 一次查询用多个索引 | 只能用一个 | 可以（多条件求交） |
+| 复合分区键的单个子列 | 不能索引 | 能 |
+| 向量相似检索 | 无 | 有 |
+
+**基本用法**（需要 5.0+，`docker pull cassandra:latest` 即可，4.x 没有 SAI）：
+
+```sql
+-- 一个索引对应一列
+CREATE INDEX age_idx ON demo.users (age) USING 'sai';
+
+-- 字符串列可加选项：忽略大小写、Unicode 规范化、非 ASCII 转 ASCII
+CREATE INDEX ctry_idx ON demo.users (country) USING 'sai'
+  WITH OPTIONS = {'case_sensitive': 'false', 'normalize': 'true', 'ascii': 'true'};
+
+-- 查询
+SELECT * FROM users WHERE age <= 23;
+SELECT * FROM users WHERE age <= 23 AND country = 'ITA';     -- 两个索引求交
+SELECT * FROM users WHERE teams CONTAINS 'Team A';           -- 集合列
+SELECT * FROM t ORDER BY vec ANN OF [0.1, 0.2, 0.3] LIMIT 3; -- 向量检索，LIMIT ≤ 1000
+
+-- 查看索引构建状态
+SELECT is_queryable, is_building FROM system_views.indexes
+WHERE keyspace_name = 'demo' AND table_name = 'users';
+```
+
+**限制（容易踩的坑）：**
+
+1. 一个索引只建在一列上，没有联合索引；一个查询里 `AND` 最多真正用上**两个**索引，再多就退回逐行后过滤。
+2. 它仍然不是「全局索引」：索引每台机器各管各的，查询不带分区键时协调节点还是要问遍所有机器。**「先按主键建模」这条铁律没变。**
+3. 列基数要当心：取值很少的列（如 `country`）散落在所有机器上，索引帮不上忙；`LIMIT` 大于匹配总数时还得把所有副本问完才能确认。
+4. 只能用于 `SELECT`，不能拿索引列当 `UPDATE` / `DELETE` 的条件。
+5. 只支持 `Murmur3Partitioner`（默认就是，别改）。
+6. 单列分区键不需要也不允许建索引，会报 `InvalidQuery`。
+7. 每表索引数有上限：`sai_indexes_per_table_failure_threshold`，默认 10 个。
+8. 不是搜索引擎：它是过滤引擎，全文检索、模糊匹配、相关度排序该上 Elasticsearch。
+9. 列名只允许字母、数字、下划线。
+
+**什么时候用：** 表已按主键设计好，只是偶尔想多一个筛选维度（状态、地区、日期范围）；或想省掉冗余的「查询表」；或要做向量检索。不适合拿它替代查询驱动建模、实现「任意字段随便查」。
+
+> 一句话：没有索引 Cassandra 也能扫，只是要你写 `ALLOW FILTERING` 明确签字；加 SAI 是把它从「逐行排查」变成「查目录定位」，代价从「和数据总量成正比」降到「和命中结果量成正比」——但前提是，你最好先告诉它在哪个分区。
+
 # 使用
 ## 基本操作
 
@@ -168,11 +250,14 @@ cqlsh -u [username] # 通过交互输入密码
 ### KeySpace 相关
 **CRUD操作**
 ```sql
+-- 创建 Keyspace
 CREATE KEYSPACE my_keyspace WITH REPLICATION = {
     'class': 'SimpleStrategy',
     'replication_factor': 3
 };
+-- 查看所有 Keyspace
 DESCRIBE KEYSPACES;
+-- 使用 Keyspace
 USE my_keyspace;
 ```
 
@@ -180,23 +265,37 @@ USE my_keyspace;
 ### Table 相关
 **CRUD操作：**
 ```sql
+-- 创建表
 CREATE TABLE my_keyspace.users (
     user_id UUID PRIMARY KEY,
     name TEXT,
     age INT
-);  # 创建表
+);  
 
-DESCRIBE TABLES;   # 查看所有表
-DESCRIBE TABLE my_keyspace.users; # 查看表结构
-DROP TABLE my_keyspace.users;  # 删除表
+-- 查看所有表
+DESCRIBE TABLES;  
+-- 查看表结构
+DESCRIBE TABLE my_keyspace.users; 
+-- 删除表
+DROP TABLE my_keyspace.users; 
 ```
 
+**索引操作：**
+```sql
+-- 创建SAI索引
+CREATE INDEX lastname_sai_idx ON cycling.cyclist_semi_pro (lastname)
+USING 'sai'
+WITH OPTIONS = {'case_sensitive': 'false', 'normalize': 'true', 'ascii': 'true'};
+
+CREATE INDEX age_sai_idx ON cycling.cyclist_semi_pro (age)
+USING 'sai';
+```
 ### Row 相关
 
 **CRUD 操作**
 ```sql
-INSERT INTO my_keyspace.users (user_id, name, age) VALUES (uuid(), 'Alice', 30);
 SELECT * FROM my_keyspace.users WHERE user_id = ...;
+INSERT INTO my_keyspace.users (user_id, name, age) VALUES (uuid(), 'Alice', 30);
 UPDATE my_keyspace.users SET age = 31 WHERE user_id = ...;
 DELETE FROM my_keyspace.users WHERE user_id = ...;
 ```
