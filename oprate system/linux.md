@@ -641,6 +641,77 @@ APT从软件仓库（repository）中获取软件包。软件仓库是一个集�
 
 APT下载的软件包通常存储在本地的缓存目录中，默认情况下，这个目录是`/var/cache/apt/archives/`。当用户使用APT安装软件包时，APT会先从指定的软件仓库下载软件包并将其存储在这个缓存目录中，然后再进行安装。安装位置则取决于软件包的类型和配置，通常会安装在系统的标准目录中，如`/usr/bin/`、`/usr/lib/`等。
 
+## Hugepage
+
+### 1. 什么是 Hugepage
+
+#### 1.1 要解决的问题
+
+CPU 管理内存的最小单位是「页」，x86-64 默认为 **4KB**。
+
+| 需求内存 | 4KB 页需要的页表项 | 2MB 巨页需要的页表项 |
+|---|---|---|
+| 4GB | 1,048,576 | 2,048 |
+
+页表项越多，TLB（页表缓存）命中率越低，大内存随机访问越慢。数据库（Postgres / MySQL / Oracle）受益明显。
+
+#### 1.2 巨页的本质：预分配并从通用内存池切走
+
+```bash
+vm.nr_hugepages = 2048   # 预留 2048 × 2MB = 4GB
+```
+
+设置后**立即**从可用内存切走 4GB，这部分内存**此后不属于普通内存分配器**，`malloc` 永远拿不到，只能通过 `mmap(MAP_HUGETLB)` 或 hugetlbfs 文件使用。
+
+#### 1.3 两种巨页规格
+
+| 规格 | sysfs 路径 | 说明 |
+|---|---|---|
+| 2Mi | `hugepages-2048kB` | x86-64 默认支持 |
+| 1Gi | `hugepages-1048576kB` | 需显式配置，默认 0 个 |
+
+## 2. 申请使用Hugepage的三层差异
+
+### 2.1 三层差异
+
+| 层 | 能否使用巨页 | 原因 |
+|---|---|---|
+| 宿主机普通进程 | ✅ 直接可用 | 无限制 |
+| **Docker 容器** | ✅ 默认可用 | docker daemon 默认**不写** `hugetlb` cgroup 限制（可被 `--hugetlb-*` 参数覆盖） |
+| **K8s Pod** | ❌ 必须显式声明 | kubelet 默认 `hugetlb.2MB.max = 0` |
+
+也就是在系统中设置 `vm.nr_hugepages` 之后，宿主机和 Docker 容器都可以直接使用巨页，但 K8s将hugepage的使用进行了管理，在pod中使用需要先向K8S申请。
+
+### 2.2 kubelet 做了两件事
+
+1. **登记资源**：把巨页作为可调度资源登记
+
+   ```bash
+   kubectl describe node node1 | grep -A10 "Allocated resources"
+   # hugepages-2Mi   2560Mi (62%)   2560Mi (62%)
+   ```
+
+2. **限制容器**：给每个 Pod 的 cgroup 写入 `hugetlb.2MB.max`
+
+   ```
+   未声明     → 0（一页都拿不到）
+   声明 64Mi  → 67108864
+   ```
+
+### 2.3 资源声明 vs. hugetlbfs 挂载
+
+在k8s pod中，使用巨页可能需要两步：
+1. 在 pod spec 中声明资源请求和限制
+2. 挂载 hugetlbfs 到 pod 中的某个目录，供程序使用 `open`/`mmap` 访问。
+
+| 手段 | 作用 | 谁需要 |
+|---|---|---|
+| `resources.hugepages-2Mi` | **发许可**：允许容器 cgroup 使用巨页 | **几乎所有场景（必须）** |
+| 挂载 hugetlbfs 到 `/dev/hugepages` | **给入口**：提供文件路径供程序 `open`/`mmap` | 仅**主动读取该目录**的程序 |
+
+总体来说，声明资源是必须的，而挂载 hugetlbfs 只是为了给程序提供一个访问巨页的入口。
+
+
 # 网络配置深入理解
 
 ## linux中域名到IP的解析过程

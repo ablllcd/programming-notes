@@ -22,6 +22,102 @@ Docker也有自己的仓库来储存镜像。
 
 Docker分别提供了GUI和命令行来允许用户使用。
 
+## Docker Compose
+Docker Compose是一个工具，用于定义和运行多容器Docker应用程序。通过使用YAML文件来配置应用程序的服务，Compose可以轻松地管理和部署多个容器。
+
+示例
+```yaml
+services:
+  nginx:
+    build: .
+    ports:
+      - "8080:80"
+    depends_on:
+      - app
+
+  app:
+    image: eclipse-temurin:21-jre
+    working_dir: /app
+    volumes:
+      - ./app.jar:/app/app.jar:ro
+      - ./application.yml:/app/config/application.yml:ro
+    command: ["java","-jar","/app/app.jar","--spring.config.location=file:/app/config/application.yml"]
+    depends_on:
+      - mysql
+
+  mysql:
+    image: mysql:8.0
+    environment:
+      MYSQL_DATABASE: bcgw
+      MYSQL_ROOT_PASSWORD: root
+    volumes:
+      - mysql_data:/var/lib/mysql
+
+volumes:
+  mysql_data:
+```
+
+### Docker Compose文件结构
+Docker Compose文件通常命名为docker-compose.yml，包含以下主要部分：
+- version: 指定Compose文件的版本
+- services: 定义应用程序的服务，每个服务对应一个容器
+- volumes: 定义数据卷，用于持久化存储
+- networks: 定义自定义网络，允许服务之间通信
+- build: 指定构建镜像的上下文和Dockerfile路径
+- image: 指定服务使用的镜像，可以是本地镜像或远程仓库中的镜像
+- environment: 定义环境变量，传递给容器
+- command: 覆盖容器的默认命令，指定容器启动时执行的命令
+
+### Docker Compose和Image的关系
+Docker Compose正如名字所述，是多个Docker的集合。其文件中的services部分定义了应用程序的服务，每个服务对应一个容器。
+
+* 每个服务可以指定一个镜像（image）来运行容器，或者指定一个构建上下文（build）来构建镜像。
+* 当使用image时，Docker Compose会从指定的镜像创建容器；当使用build时，Docker Compose会根据Dockerfile构建镜像，然后创建容器。
+* Docker Compose只有首次运行时会构建镜像，之后会直接使用已经构建好的镜像来创建容器，除非Dockerfile发生了变化或者手动删除了镜像。也可以通过参数`docker compose build`来强制重新构建镜像。
+* Docker Compose构建的Image名称默认是`<目录名>_<服务名>`，也可以通过`image`字段指定自定义的镜像名称。其中`<目录名>`是docker-compose.yml所在目录的名称，`<服务名>`是services中定义的服务名称。
+
+### depends_on 不保证服务完全启动
+
+depends_on：指定服务之间的依赖关系，确保在启动一个服务之前，先启动它所依赖的服务。 但是，它并不保证依赖服务已经完全启动并准备好接受连接！
+
+解决方法：在应用程序中添加重试机制，或者使用健康检查来确保依赖服务已经准备好。
+
+例如，在app服务中添加一个重试机制，直到mysql服务准备好：
+
+```yaml
+  app:
+    image: eclipse-temurin:21-jre
+    working_dir: /app
+    volumes:
+      - ./app.jar:/app/app.jar:ro
+      - ./application.yml:/app/config/application.yml:ro
+    command: ["java","-jar","/app/app.jar","--spring.config.location=file:/app/config/application.yml"]
+    depends_on:
+      - mysql
+```
+
+### volume和容器内映射路径的关系
+
+* 当volume为空时，volume会被容器内映射路径上的内容给初始化
+* 当volume不为空时，volume会覆盖容器内映射路径上的内容
+
+## 构建镜像的上下文
+Docker常驻一个守护进程，它会监听docker build命令，并根据Dockerfile中的指令来构建镜像。而Docker build context就是用来指出`Docker守护进程在构建镜像时可以访问哪些文件和目录`。
+
+```
+services:
+  web:
+    build:
+      context: .
+      dockerfile: Dockerfile.prod
+    image: smart-parking-odoo:latest
+```
+
+需要注意，在旧版docker中，context所包含的全部文件都会被拷贝给docker守护进程，而在新版docker中，会自动优化context，只传输必要的文件。所以往往需要在.dockerignore中指定不需要传输的文件。
+
+
+
+
 # 基本操作
 ## 镜像
 
@@ -47,12 +143,16 @@ docker rmi [image]
 docker image prune  //删除所有dangling镜像(dangling image是指没有被任何容器使用的镜像)
 ```
 
-
 ### 导入导出镜像
 ```
 // 不同版本的docker打包image的格式可能不同，导致无法在不同版本的docker之间进行image的导入和导出。
 docker save -o [targetPath] [image]
 docker load -i [inputPath]
+```
+
+### 构建镜像
+```
+docker build -t [imageName] -f [DockerfilePath] [contextPath]
 ```
 
 ## 容器
@@ -116,7 +216,7 @@ Docker可以为多个容器创建一个虚拟网络，使它们能够相互通�
 2. host：容器直接使用主机的网络，容器内的服务可以通过主机IP访问
 3. none：容器没有网络连接
 
-### 基本操作
+### CURD操作
 ```
 docker network create [NetName] //创建一个新的网络
 docker network ls   //查看当前网络
@@ -125,80 +225,7 @@ docker network connect <Net> <contianer>  //将容器连接到指定网络
 docker network disconnect <Net> <contianer>  //将容器从指定网络断开
 ```
 
-
-
-## 修改DOCKER存储位置
-
-https://www.jianshu.com/p/1ae32787fb14
-
-此外可以在docker设置中查看docker image 的存储位置
-
-## 更改安装路径
-在安装Dokcer过程中，发现没有让选择安装到哪个目录下，总是安装到C盘。
-
-解决方法：
-````
-mklink /J "C:\Program Files\Docker" "D:\Programming\Docker"
-````
-这创建了一个C盘到D盘的软连接，当软件依旧默认安装到C盘时，它会安装到软连接的文件夹中，实际文件储存在D盘。
-
-前提： "C:\Program Files\Docker不存在（由软连接命令创建）；D:\Programming\Docker存在。
-
-# Docker Compose
-Docker Compose是一个工具，用于定义和运行多容器Docker应用程序。通过使用YAML文件来配置应用程序的服务，Compose可以轻松地管理和部署多个容器。
-
-示例
-```yaml
-services:
-  nginx:
-    build: .
-    ports:
-      - "8080:80"
-    depends_on:
-      - app
-
-  app:
-    image: eclipse-temurin:21-jre
-    working_dir: /app
-    volumes:
-      - ./app.jar:/app/app.jar:ro
-      - ./application.yml:/app/config/application.yml:ro
-    command: ["java","-jar","/app/app.jar","--spring.config.location=file:/app/config/application.yml"]
-    depends_on:
-      - mysql
-
-  mysql:
-    image: mysql:8.0
-    environment:
-      MYSQL_DATABASE: bcgw
-      MYSQL_ROOT_PASSWORD: root
-    volumes:
-      - mysql_data:/var/lib/mysql
-
-volumes:
-  mysql_data:
-```
-
-## Docker Compose文件结构
-Docker Compose文件通常命名为docker-compose.yml，包含以下主要部分：
-- version: 指定Compose文件的版本
-- services: 定义应用程序的服务，每个服务对应一个容器
-- volumes: 定义数据卷，用于持久化存储
-- networks: 定义自定义网络，允许服务之间通信
-- build: 指定构建镜像的上下文和Dockerfile路径
-- image: 指定服务使用的镜像，可以是本地镜像或远程仓库中的镜像
-- environment: 定义环境变量，传递给容器
-- command: 覆盖容器的默认命令，指定容器启动时执行的命令
-
-## Docker Compose和Image的关系
-Docker Compose正如名字所述，是多个Docker的集合。其文件中的services部分定义了应用程序的服务，每个服务对应一个容器。
-
-* 每个服务可以指定一个镜像（image）来运行容器，或者指定一个构建上下文（build）来构建镜像。
-* 当使用image时，Docker Compose会从指定的镜像创建容器；当使用build时，Docker Compose会根据Dockerfile构建镜像，然后创建容器。
-* Docker Compose只有首次运行时会构建镜像，之后会直接使用已经构建好的镜像来创建容器，除非Dockerfile发生了变化或者手动删除了镜像。也可以通过参数`docker compose build`来强制重新构建镜像。
-* Docker Compose构建的Image名称默认是`<目录名>_<服务名>`，也可以通过`image`字段指定自定义的镜像名称。其中`<目录名>`是docker-compose.yml所在目录的名称，`<服务名>`是services中定义的服务名称。
-
-## Docker Compose基本操作
+## Docker Compose
 
 ### 启动Docker Compose
 ```
@@ -216,42 +243,23 @@ docker compose down --rmi all  // 删除所有容器和镜像
 docker compose down --v  // 删除所有容器和卷
 ```
 
-## 特别注意
 
-### depends_on 不保证服务完全启动
+# 其它
 
-depends_on：指定服务之间的依赖关系，确保在启动一个服务之前，先启动它所依赖的服务。 但是，它并不保证依赖服务已经完全启动并准备好接受连接！
+## 修改DOCKER存储位置
 
-解决方法：在应用程序中添加重试机制，或者使用健康检查来确保依赖服务已经准备好。
+https://www.jianshu.com/p/1ae32787fb14
 
-例如，在app服务中添加一个重试机制，直到mysql服务准备好：
+此外可以在docker设置中查看docker image 的存储位置
 
-```yaml
-  app:
-    image: eclipse-temurin:21-jre
-    working_dir: /app
-    volumes:
-      - ./app.jar:/app/app.jar:ro
-      - ./application.yml:/app/config/application.yml:ro
-    command: ["java","-jar","/app/app.jar","--spring.config.location=file:/app/config/application.yml"]
-    depends_on:
-      - mysql
-```
+## 更改安装路径
+在安装Dokcer过程中，发现没有让选择安装到哪个目录下，总是安装到C盘。
 
+解决方法：
+````
+mklink /J "C:\Program Files\Docker" "D:\Programming\Docker"
+````
+这创建了一个C盘到D盘的软连接，当软件依旧默认安装到C盘时，它会安装到软连接的文件夹中，实际文件储存在D盘。
 
-### volume和容器内映射路径的关系
-
-* 当volume为空时，volume会被容器内映射路径上的内容给初始化
-* 当volume不为空时，volume会覆盖容器内映射路径上的内容
-
-## 存储
-
-将Docker Compose中的镜像进行存储和加载：
-
-```bash
-# 存储镜像
-docker save -o [targetPath] [image]
-# 加载镜像
-docker load -i [inputPath]
-```
+前提： "C:\Program Files\Docker不存在（由软连接命令创建）；D:\Programming\Docker存在。
 
