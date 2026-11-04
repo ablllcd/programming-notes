@@ -51,17 +51,7 @@ csi-snapshotter-xxxxx                  Deployment  3 副本          K8s 内置 
 - **csi-provisioner / csi-attacher / csi-resizer / csi-snapshotter**：处理集群级别的操作（创建/删除/扩容/快照），与具体节点无关，多副本只是为了高可用
 - **longhorn-driver-deployer**：一次性部署任务，负责把 CSI 组件部署到集群中，部署完就稳定运行
 
-### 每个组件实际在干什么：数据 / 进程 / 控制 三层
-
-最容易混的一点：Longhorn 里「副本（replica）」同时指三样东西——磁盘上的一份数据、一个 CR 对象、一个正在跑的进程，它们不是一回事。
-
-| 层 | 是什么 | 在哪 | 谁负责 |
-|---|---|---|---|
-| **数据** | `/var/lib/longhorn/replicas/<vol>-<hash>/` 下的 `volume.meta` + `volume-head-000.img`（稀疏文件）+ 快照文件 | 节点磁盘 | 没人主动管，进程打开时才「活」 |
-| **进程** | `longhorn replica`（副本）、`longhorn controller`（引擎），两个普通进程 | instance-manager 容器内 | **instance-manager** 拉起 / 监控 / 杀掉 |
-| **控制** | `replicas.longhorn.io`、`volumes.longhorn.io` 等 CR 的 `spec.desireState` | etcd / API Server | **longhorn-manager** 写 CR、调 IM 的 gRPC |
-
-所以：`spec.desireState=running` 只是「想让它跑」，`status.currentState=running` 只是「上次汇报时它在跑」，**都不代表此刻真有一个进程**。判断有没有在跑只能看 `ps -ef | grep engine-binaries`、instance-manager 日志、`/dev/longhorn/`。
+### 核心组件
 
 #### longhorn-manager（大脑，每节点 1 个）
 
@@ -82,14 +72,11 @@ csi-snapshotter-xxxxx                  Deployment  3 副本          K8s 内置 
 - 常驻 Pod，本身不读写任何数据；
 - 只做一件事：按 longhorn-manager 的 gRPC 请求 fork 出 `longhorn replica` / `longhorn controller` 进程，并回报 IP、端口、状态；
 - 这些进程是它的**子进程**：节点重启 → 容器重建 → 进程全部消失。**它不会自己去磁盘上把上次的副本「捡」回来**，只有收到创建请求才干活；
-- 副本进程端口：`:10000` gRPC、`:10001` 数据、`:10002` 同步；引擎进程：`:10010` gRPC；
-- 引擎进程自己起一个 iSCSI target，再在本地 login 上去，`mknod` 出 `/dev/longhorn/<volume>`。
 
 #### share-manager（窗口，每个 RWX 卷 1 个）
 
 - **纯消费者，没有调度能力**，不命令任何人；
 - 启动后只做一件事：轮询等待 `/dev/longhorn/<volume>` 出现（日志每 5 秒 `Waiting with nfs server start, volume is not attached`），出现后才格式化/挂载 → 起 NFS-Ganesha → 导出；
-- 就绪探针是 `cat /var/run/ganesha.pid`，所以卷没准备好时 Pod 是 `Running` 但 `0/1`；
 - **只有 NFS 起来之后才会去 acquire 工牌（lease）**——这一点是 RWX 死锁的关键前提。
 
 #### 谁命令谁
@@ -99,6 +86,46 @@ csi-snapshotter-xxxxx                  Deployment  3 副本          K8s 内置 
 | longhorn-manager | 唯一的发令者：命令 IM 起/停进程，命令 K8s 建 SM Pod |
 | instance-manager | 只执行，不做决策 |
 | share-manager | 谁也不命令，只消费块设备 |
+
+### Replica / Volume / Engine 概念
+
+最容易混的一点：Longhorn 里「副本（replica）」同时指三样东西——磁盘上的一份数据、一个 CR 对象、一个正在跑的进程，它们不是一回事。
+
+| 层 | 是什么 | 在哪 | 谁负责 |
+|---|---|---|---|
+| **数据** | `/var/lib/longhorn/replicas/<vol>-<hash>/` 下的 `volume.meta` + `volume-head-000.img`（稀疏文件）+ 快照文件 | 节点磁盘 | 没人主动管，进程打开时才「活」 |
+| **进程** | `longhorn replica`（副本）、`longhorn controller`（引擎），两个普通进程 | instance-manager 容器内 | **instance-manager** 拉起 / 监控 / 杀掉 |
+| **控制** | `replicas.longhorn.io`、`volumes.longhorn.io` 等 CR 的 `spec.desireState` | etcd / API Server | **longhorn-manager** 写 CR、调 IM 的 gRPC |
+
+所以：`spec.desireState=running` 只是「想让它跑」，`status.currentState=running` 只是「上次汇报时它在跑」，**都不代表此刻真有一个进程**。判断有没有在跑只能看 `ps -ef | grep engine-binaries`、instance-manager 日志、`/dev/longhorn/`。
+
+#### Volume / Engine / Replica 是同一份数据的三层视图
+
+> 上面那张表说的是「副本」一个词的三种含义；下面换个角度，把 Volume / Engine / Replica 三个**对象**摆在一起看。
+
+| 层 | 对象 | 一句话 | 落点 |
+|---|---|---|---|
+| **逻辑卷** | `Volume` CR（`volumes.longhorn.io`），外面套 K8s 的 PV/PVC | 纯逻辑描述：要一块多大的盘、几副本、什么访问模式。**本身不含数据，也不占空间** | 只在 etcd / API Server，没有本地实体 |
+| **引擎** | `Engine`（`engines.longhorn.io` + `longhorn controller` 进程） | 把 N 份副本**合成一块盘**的那层：写时同时写所有副本，任一存活即可读 | 附着节点（RWX 时就是 SM 所在节点） |
+| **副本** | `Replica`（`replicas.longhorn.io` + `.img` 目录） | 同一份数据的一份**拷贝**，完整落在某块磁盘上 | 各节点磁盘 |
+
+「逻辑卷」是纯 CR：它是一张「说明书」，差不多是K8S侧的PV； 「引擎」是进程：它是「中间人」，把 N 份副本合成一块盘，它的表现形式是/dev/longhorn/<卷名>,实际的POD挂载的就是这个设备；「副本」是数据：它是一份真实的字节流，落在某块磁盘上。
+
+数据方向：`Volume（逻辑）→ Engine（聚合）→ Replica（真实字节）`
+
+观测方向：`Replica 的 .img → Engine 合并 → /dev/longhorn/<卷名> → Pod / NFS`
+
+所以三者不是三种东西，而是**同一份数据的三个身份**：用户看到的是「卷」，内核看到的是「设备」，磁盘上躺的是「副本」，而引擎是让前两者成立的那一层。
+
+#### `/dev/longhorn/<卷名>` 是什么
+
+**它是引擎进程把多份副本抽象成「一块盘」之后，在本机露出来的入口**——一个块设备节点，不是数据本身。
+
+- 引擎（`longhorn controller`，跑在卷所附着的节点上，RWX 时就是 share-manager 所在节点）把 N 个副本合成一块盘，`/dev/longhorn/<卷名>` 就是这块盘的名字；
+- **一个卷只有一个设备**，不管配了几个副本——对外呈现的是引擎，不是副本；
+- **数据不在里面**：字节仍在 `replicas/<vol>-<hash>/*.img`，这里只是入口；
+- **生命周期跟着引擎走**：引擎活 → 设备在；引擎停 / 卷 detach / 节点重启 → 设备消失。所以「设备在不在」是**判断引擎是否真在跑的最硬指标**，比 CR 里的 `state: attached` 可靠；
+- **谁在用它**：RWO 的普通 Pod 由 kubelet 挂进容器；RWX 的 share-manager 把它挂到 `/export/<卷名>` 再 NFS 导出。SM Pod 之所以要 `hostPath: /dev` 挂宿主机 `/dev`，就是为了能看见这个设备节点。
 
 ### Service
 
@@ -862,9 +889,11 @@ kubectl -n longhorn-system patch settings.longhorn.io rwx-volume-fast-failover -
 - 2 节点：node1（control-plane）+ worker-1
 - 副本数 2，PVC 用的是默认 SC `longhorn`（`staleReplicaTimeout: "30"`）
 - `rwx-volume-fast-failover = true`（lease 20s）
-- 受影响卷：`pvc-ecca6ef4...`（jellyfin-pvc-movies 10Gi）、`pvc-4cf6d5df...`、`pvc-e9e67200...`
+- 三个两副本的卷
 
 ### 现象
+
+> **要回答的问题**：只是 node1 这一台机器重启了一次，为什么这三个旧 PVC 就从「可用」变成「永久不可用」？
 
 ```
 worker-1   10-30 18:42 停止上报（NotReady），此后 4 天只有 node1 存活
@@ -874,14 +903,13 @@ node1      11-04 10:41 重启（这一点是整个事故的扳机）
 重启后：
 
 - 3 个 share-manager Pod 全部被重建到 node1，`Running` 但 `0/1`；
-- 探针报 `cat: /var/run/ganesha.pid: No such file or directory`；
 - SM 日志每 5 秒：`Waiting with nfs server start, volume is not attached`；
-- manager 日志每 30 秒：`Volume is attached but dependent resources are not opened`；
-- 卷显示 `attached` + `robustness=unknown`，`Current Engine Node ID` 为空；
-- `ps -ef | grep engine-binaries` 只有新卷的 3 个进程，`/dev/longhorn/` 只有新卷的设备；
-- replica CR：`desireState=running` 但 `currentState=unknown`、`ip` 为空。
+- `longhorn-manager` 日志每 30 秒：`Volume is attached but dependent resources are not opened`（`controller=longhorn-volume`，即卷控制器）；
+- volume CR显示： `attached` + `robustness=unknown`，`Current Engine Node ID` 为空；
+- replica CR显示：`desireState=running` 但 `currentState=unknown`、`ip` 为空。
+- `ps -ef | grep engine-binaries` 找不到这三个卷的副本/引擎进程，`/dev/longhorn/` 下也没有它们的块设备；
 
-**结论先行：不是「副本不够」，而是「运行中的副本数 = 0，且没有任何组件去重建它」。**
+**总结：当前运行中的副本数 = 0，导致SM无法工作，且没有任何组件去IM中重建副本/引擎进程。**
 
 ### 根因：delinquent（「封条」）死锁
 
@@ -893,13 +921,13 @@ kubectl -n longhorn-system get leases \
 ```
 
 ```
-pvc-174dab46-...   node1  2026-11-04T03:00:20Z  2026-11-04T04:30:23Z  7   ← 正常（重启后才新建的卷）
-pvc-ecca6ef4-...   node1  <nil>                 <nil>                 7   ← 封条
-pvc-4cf6d5df-...   node1  <nil>                 <nil>                 7   ← 封条
-pvc-e9e67200-...   node1  <nil>                 <nil>                 7   ← 封条
+NAME               HOLDER  ACQUIRE  RENEW  DUR
+pvc-ecca6ef4-...   node1   <nil>    <nil>  7
+pvc-4cf6d5df-...   node1   <nil>    <nil>  7
+pvc-e9e67200-...   node1   <nil>    <nil>  7
 ```
 
-`acquireTime: null` 就是封条。`ShareManagerController.markShareManagerDelinquent()` 唯一做的事情就是把它清零，触发条件是 SM 的 lease 超过 `leaseDurationSeconds`（开 fast failover 后 20s）没有续期——也就是「NFS 窗口失联超过 20 秒」。
+三张工牌的 `acquireTime` 全是 `<nil>`（正常卷这里会有一个时间戳）。`null` 就是封条：`ShareManagerController.markShareManagerDelinquent()` 唯一做的事情就是把它清零，触发条件是 SM 的 lease 超过 `leaseDurationSeconds`（开 fast failover 后 20s）没有续期——也就是「NFS 窗口失联超过 20 秒」。
 
 **死锁链条：**
 
@@ -936,11 +964,11 @@ pvc-e9e67200-...   node1  <nil>                 <nil>                 7   ← �
 | 同上 `reconcileAttachDetachStateMachine` | attached 分支只「尝试打开依赖资源」，失败仅打印告警 |
 | `controller/share_manager_controller.go` | `markShareManagerDelinquent()` 把 lease `acquireTime` 清零 |
 
-### 为什么这次不自愈，而 11-03 那次可以
+### 为什么这次不会自愈
 
-- 正常情况（≥3 节点）：封条贴完立刻搬到别的节点，新窗口拿到工牌 → 封条自动失效，用户无感；
-- 11-03 node1 也重启过一次，卷恢复了（`pvc-e9e67200` 的副本 `lastHealthyAt = 11-03T15:32`）——那次工牌没被卡在这个状态；
-- 本案例：可迁移目标不存在，且唯一存活节点正好是被贴封条的那台 → 无处可逃。
+- 封条只是「搬家」的第一步。第二步是：搬到另一个节点 → 新窗口干活 → 拿到工牌 → 封条自动失效；
+- 本案例第二步无路可走：worker-1 已经下线 4 天，唯一存活的就是被封的 node1；
+- 于是第一步做完了、第二步永远做不成，**没有任何超时、重试或重启能打破它**——等多久都不会好。
 
 ### 恢复步骤
 
