@@ -129,7 +129,7 @@ docker history [imageid] //查看镜像的历史版本
 
 ### 修改镜像TAG
 ```
-docker tag [imageid] [newImageName]
+docker tag [oldImageName:oldVersion] [newImageName:newVersion]
 ```
 
 ### 下载镜像
