@@ -249,6 +249,69 @@ Longhorn 的 RWX 由三个独立层组成，**每层可以独立调度到不同�
         → 所有使用该 PVC 的 Pod 挂载 NFS 共享
 ```
 
+### RWX 卷的 lease（工牌）生命周期
+
+RWX 卷的「同一时刻只有一个写者」靠一张 **K8s 原生 Lease** 保证（`coordination.k8s.io/v1`，不是 Longhorn CR，也不是 SM 的字段）。它和 ShareManager 是 1:1，且**归 SM 所有**：
+
+- 名字 = 卷名（`pvc-xxxx`），namespace = `longhorn-system`；
+- `ownerReferences` 指向该卷的 `sharemanagers.longhorn.io` → **删 SM 会级联删掉 lease**；
+- **只有 `rwx-volume-fast-failover = true` 时才会创建**；关掉则根本没有这个对象，也就没有后面的封条机制。
+
+| 字段 | 含义 | 谁写 |
+|---|---|---|
+| `holderIdentity` | 当前在服务的节点名 | SM Pod 首次 acquire 时写 |
+| `acquireTime` | 正式接管时间（资格证） | SM Pod acquire 时写；**被判定 delinquent 时清零 = 封条** |
+| `renewTime` | 最后一次心跳 | SM Pod 秒级续期 |
+| `leaseDurationSeconds` | 过期阈值，代码里固定 **7 秒** | 创建时写死 |
+| `leaseTransitions` | 换过几次主人 | 每次易主 +1 |
+
+**用途（就两件事）：**
+
+1. **防双写 —— 决定「谁有资格写」**
+   Volume跟ShareManager是1:1，但是网络变化/分区等特殊情况会误判旧的SM已经死掉，导致新SM在别的节点上起来并接管相同的volume，此时就出现了【双写】。所以要有一个「资格证」来判定谁有资格服务这个卷，**只有持有资格证的 SM 才能挂载卷**。
+2. **快速发现失联 —— 决定「该不该换人」**
+   没有它，只能等 K8s 认为节点 NotReady（默认 40 秒 + 5 分钟驱逐，约 6 分钟）。
+   有了它，7 秒没打卡就能判定旧主人失联，立刻开始把 SM 搬到别处——这就是 `fast failover` 把恢复时间从 6 分钟压到 ~74 秒的全部原因。
+
+> 它只决定「谁有资格服务」，不负责挂载、也不搬数据。真正把卷挂到某节点上的是 **attachment ticket + 引擎**，两者别混。
+
+**状态迁移（跟着 SM 走）：**
+
+```
+① 创建 SM 时（status=starting）
+     SM 控制器在准备 SM Pod 的同时，顺手建好这张 lease：
+     holder 为空、两个时间戳都是零            ← 此时"没人值班"
+
+② SM Pod 挂上 /dev/longhorn/<卷>、NFS 起来
+     SM 自己 acquire：holder=<本节点>、acquireTime=now、renewTime=now
+     （日志："Took lease for volume ... as holder node1"）
+
+③ 运行期
+     SM 秒级刷新 renewTime；K8s 侧就看 renewTime 是否超过 7s
+
+④ 失联（节点宕机 / Pod 挂了 / 卷挂不上）
+     renewTime 停住超过 7 秒
+       └─ 发现者：longhorn-manager 的窗口控制器（每秒扫一遍所有 RWX 卷的 lease）
+       └─ 它做两件事：
+            1) 在那张 lease 上打标记：把 acquireTime 清零        ← 这就是"封条"
+            2) 重建 SM Pod 时避开这台可疑节点（加反亲和）
+
+⑤ 新 SM 在别的节点起来并 acquire
+     holder 换人、acquireTime 写回 → 封条自动解除，leaseTransitions +1
+
+⑥ 删除 SM CR
+     ownerReferences 级联删除 Lease
+```
+
+**谁在读它：**
+
+| 读的人 | 用途 |
+|---|---|
+| SM 控制器 | 判断是否失联、是否贴封条、SM Pod 该躲开哪个节点 |
+| 副本控制器 / 实例处理 | `IsNodeDelinquent(node, volume)` → 该节点上的实例允不允许启动（见案例复盘） |
+
+一句话：**`renewTime` 是心跳，`acquireTime` 是资格证；心跳断了就作废资格证，资格证作废后那台机器上的东西一律不许启动。**
+
 ### 修改 CR 时，longhorn-manager 如何响应
 
 ```
@@ -888,7 +951,7 @@ kubectl -n longhorn-system patch settings.longhorn.io rwx-volume-fast-failover -
 
 - 2 节点：node1（control-plane）+ worker-1
 - 副本数 2，PVC 用的是默认 SC `longhorn`（`staleReplicaTimeout: "30"`）
-- `rwx-volume-fast-failover = true`（lease 20s）
+- `rwx-volume-fast-failover = true`（Lease 7s 过期判定；NFS 客户端侧宽限 20s / 30s）
 - 三个两副本的卷
 
 ### 现象
@@ -909,7 +972,7 @@ node1      11-04 10:41 重启（这一点是整个事故的扳机）
 - replica CR显示：`desireState=running` 但 `currentState=unknown`、`ip` 为空。
 - `ps -ef | grep engine-binaries` 找不到这三个卷的副本/引擎进程，`/dev/longhorn/` 下也没有它们的块设备；
 
-**总结：当前运行中的副本数 = 0，导致SM无法工作，且没有任何组件去IM中重建副本/引擎进程。**
+**总结：当前运行中的副本数 = 0，导致SM无法工作，并且SM的lease过期导致longhorn-manager不会去IM中重建副本/引擎进程。**
 
 ### 根因：delinquent（「封条」）死锁
 
@@ -927,12 +990,12 @@ pvc-4cf6d5df-...   node1   <nil>    <nil>  7
 pvc-e9e67200-...   node1   <nil>    <nil>  7
 ```
 
-三张工牌的 `acquireTime` 全是 `<nil>`（正常卷这里会有一个时间戳）。`null` 就是封条：`ShareManagerController.markShareManagerDelinquent()` 唯一做的事情就是把它清零，触发条件是 SM 的 lease 超过 `leaseDurationSeconds`（开 fast failover 后 20s）没有续期——也就是「NFS 窗口失联超过 20 秒」。
+三张工牌的 `acquireTime` 全是 `<nil>`（正常卷这里会有一个时间戳）。`nil` 就是封条，触发条件是 SM 的 lease 超过 `leaseDurationSeconds`（实测对象里是 **7s**）没有续期——也就是「NFS 窗口失联超过 7 秒」。
 
 **死锁链条：**
 
 ```
-① node1 重启 → NFS 窗口随之消失 → 工牌 20s 没续期
+① node1 重启 → NFS 窗口随之消失 → 工牌 7s 没续期
      └─ longhorn-manager 刚重启完（不知道自己死过），盘点工牌：已过期 → 贴封条
         （封的是「工牌上记录的节点 node1」，不是 share manager 本身）
 
@@ -952,7 +1015,7 @@ pvc-e9e67200-...   node1   <nil>    <nil>  7
      └─ 窗口开张要设备，设备要引擎，引擎要副本，副本卡在 ②③ → 闭环
 ```
 
-一句话：**封条是为了「安全地搬家」贴的；这次搬家的目的地不存在（另一节点已下线），起点又被封条封住，于是永久停摆。**
+一句话：**longhoram-manager发现SM没有心跳则添加封条来「安全地搬家」；但这次搬家的目的地不存在（另一节点已下线），起点又被封条封住，于是永久停摆。**
 
 对应的 v1.12.0 代码位置（`longhorn/longhorn-manager`）：
 
@@ -994,7 +1057,7 @@ kubectl -n longhorn-system get pod share-manager-pvc-<vol>     # 1/1
 
 1. **2 节点 + 2 副本时，单节点存活期间绝对不能重启该节点。** 副本必然一边一份，另一节点已下线时，重启 = 同时失去所有运行中的副本。
 2. `staleReplicaTimeout` 单位是**分钟**。`30` 表示节点离线半小时就把远端副本判死，失去恢复窗口；默认 `2880` 更合理。
-3. `rwx-volume-fast-failover` 的 20 秒心跳非常灵敏，代价是会把「正在重启的自己」判成「死了的别人」。**只在 ≥3 节点集群里划算**，2 节点会把自己锁死。
+3. `rwx-volume-fast-failover` 的 7 秒过期判定非常灵敏，代价是会把「正在重启的自己」判成「死了的别人」。**只在 ≥3 节点集群里划算**，2 节点会把自己锁死。
 4. 排查顺序（照抄即可）：
    ```bash
    kubectl -n longhorn-system get lease <pvc-name> -o jsonpath='{.spec.acquireTime}'   # 是否输出 null
