@@ -235,6 +235,18 @@ WHERE keyspace_name = 'demo' AND table_name = 'users';
 
 > 一句话：没有索引 Cassandra 也能扫，只是要你写 `ALLOW FILTERING` 明确签字；加 SAI 是把它从「逐行排查」变成「查目录定位」，代价从「和数据总量成正比」降到「和命中结果量成正比」——但前提是，你最好先告诉它在哪个分区。
 
+## Cassandra 表的设计原则
+
+### 1. 基于查询设计表
+Cassandra 的 数据模型设计应围绕查询需求进行。与关系型数据库不同，Cassandra 不支持复杂的 JOIN 操作，因此需要为每个查询设计专门的表。
+
+这部分主要针对主键设计，因为cassandra的查询要求**查询必须能够定位到具体的 partition，并且对 clustering columns 的过滤要符合主键顺序**。
+
+### 2. 避免过度规范化
+
+Cassandra 鼓励数据冗余，以避免复杂的 JOIN 操作。这意味着同一数据可能会在多个表中重复存储，以优化查询性能。
+
+
 # 使用
 ## 基本操作
 
