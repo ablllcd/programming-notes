@@ -749,6 +749,88 @@ pvc-19821413-c000-47d5-be61-a06b33b1e692   30Gi       RWO            Delete     
 * claim：PV绑定的PVC名称
 * storageclass：PV的存储类，表示该PV使用的存储插件
 
+#### Pod内存储和EmptyDir的区别
+
+先澄清概念：这里的“Pod 内存储”指**不挂任何卷、直接写在容器文件系统里**的数据，也就是容器的可写层（OverlayFS 的 upper 层）。它属于**容器**，不属于 Pod。而EmptyDir 则是 K8s 的一种**卷（Volume）**，它是被POD所使用的。
+
+**EmptyDir 是什么**
+
+声明了 emptyDir 的 Pod 被调度到某个节点后，该节点的 kubelet 会在容器启动**之前**为它创建一个空目录，作为empyt
+的载体；Pod 在这个节点上运行期间目录一直存在；**Pod 被删除或重建时，目录连同数据一起被清空**。
+
+> 宿主机上这个目录的路径形如 `/var/lib/kubelet/pods/<pod-uid>/volumes/kubernetes.io~empty-dir/<卷名>`
+
+* 生命周期跟随 **Pod** 而不是容器：同一 Pod 内容器崩溃重启，数据仍在。
+* **不是持久化存储**：Pod 被调度到别的节点就是另一份空目录，旧数据不会跟着走。
+* 默认写在节点磁盘上；`medium: Memory` 时改用 tmpfs（内存），更快但占用内存，节点重启即丢。
+* 默认不限制大小，写满会拖垮节点磁盘/内存，可用 `sizeLimit` 兜底（超出后 Pod 会被驱逐）。
+
+补充：tmpfs是linux提供的一种内存文件系统，它将tmpfs中的数据存储在内存中，而不是磁盘上。而emptyDir的medium: Memory就是使用tmpfs来作为数据挂载点，而非/var/lib/xxx。
+```
+medium 不写（默认）        medium: Memory
+┌─────────────┐          ┌─────────────┐
+│ 容器内路径    │          │ 容器内路径    │
+│ /cache      │          │ /cache      │
+└──────┬──────┘          └──────┬──────┘
+       │                        │
+  宿主机磁盘目录             tmpfs 挂载点
+/var/lib/kubelet/...      （数据全在内存页里）
+       │                        │
+   落盘，节点重启还在        断电/重启即丢
+```
+
+**EmptyDir 的用法**
+
+典型场景就三类：
+
+1. **同一 Pod 内多容器共享数据**：主容器写日志或文件，sidecar 容器从同一个目录读取（日志采集、数据同步）。
+2. **临时缓存 / 中间结果**：解压、编译、排序等需要落盘的中间文件，不想写进容器可写层。
+3. **容器重启后仍需保留的临时文件**：需要跨容器重启保持的锁文件、临时状态。
+
+```yaml
+apiVersion: v1
+kind: Pod
+metadata:
+  name: web-with-cache
+spec:
+  containers:
+    - name: web
+      image: nginx
+      volumeMounts:
+        - name: logs
+          mountPath: /var/log/nginx     # 写进这个目录的数据就进了 emptyDir
+    - name: log-reader
+      image: busybox
+      command: ["sh", "-c", "tail -f /cache/access.log"]
+      volumeMounts:
+        - name: logs
+          mountPath: /cache             # 另一个容器挂同一个卷，实现共享
+  volumes:
+    - name: logs
+      emptyDir: {}                      # 空对象即默认使用节点磁盘
+      # emptyDir:
+      #   medium: Memory                # 改用内存(tmpfs)，计入容器内存限制
+      #   sizeLimit: 500Mi              # 限制卷大小
+```
+
+用法只有两步：在 `volumes` 里声明一个 `emptyDir`，在容器的 `volumeMounts` 里把它挂到某个路径。挂载后该路径的读写不再落到容器可写层，而是落到这个卷上。
+
+**两者的区别**
+
+| 对比项 | Pod 内存储（容器可写层） | EmptyDir |
+|--------|--------------------------|----------|
+| 归属 | 属于**容器**，每个容器一份 | 属于**Pod**，一个 Pod 一份 |
+| 位置 | 镜像层之上的 Copy-on-Write 层 | 节点上的独立目录或 tmpfs，与镜像无关 |
+| 跨容器共享 | 不能，容器之间互相看不到 | 能，Pod 内多个容器挂同一个卷即可共享 |
+| 容器重启（同 Pod） | **丢失**，新容器从镜像重新开始 | **保留**，卷不随容器销毁 |
+| Pod 删除 / 重建 | 丢失 | 丢失，数据被清空 |
+| Pod 迁移到其他节点 | 随容器重建，内容为空 | 在新节点重新创建空目录，旧数据留在原节点且不可再访问 |
+| 容量管理 | 受节点磁盘限制，容易写满节点 | 可用 `sizeLimit` 单独限制，`medium: Memory` 时还计入内存 |
+| 典型用途 | 应用运行时产生的少量临时文件、启动脚本 | 容器间共享文件、缓存、中间计算结果 |
+
+一句话概括：**容器可写层是“容器自己的草稿纸”，容器一重启就换新的；EmptyDir 是“Pod 的共享草稿纸”，容器重启还在，Pod 一删就没了。** 两者都只是临时存储，真正的持久化要交给 HostPath 或 PV。
+
+注意：正因为 EmptyDir 会随 Pod 删除而丢数据，驱逐节点时 kubelet 默认会因为 Pod 使用了 emptyDir 而拒绝 drain，需要显式加 `--delete-emptydir-data`（见“常见操作 / 删除Node”一节）。
 
 ### Helm
 
