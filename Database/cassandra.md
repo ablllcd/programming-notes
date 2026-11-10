@@ -32,9 +32,9 @@ Apache Cassandra 是一个开源的分布式 NoSQL 数据库系统，最初由 F
 
 ## 核心概念
 
-- **节点（Node）**：Cassandra 集群中的单个服务器。
 - **集群（Cluster）**：由多个节点组成的集合，协同存储和管理数据。
 - **数据中心（Data Center）**：节点的逻辑分组，通常对应物理位置或用途。
+- **节点（Node）**：Cassandra 集群中的单个服务器。
 - **键空间（Keyspace）**：类似于关系型数据库的数据库，定义数据的复制策略。
 - **表（Table）**：存储数据的结构，类似于关系型数据库的表。
 - **分区键（Partition Key）**：决定数据分布到哪个节点的键。
@@ -246,21 +246,134 @@ Cassandra 的 数据模型设计应围绕查询需求进行。与关系型数据
 
 Cassandra 鼓励数据冗余，以避免复杂的 JOIN 操作。这意味着同一数据可能会在多个表中重复存储，以优化查询性能。
 
+## Cassandra 一致性级别
+
+Cassandra作为一个分布式数据库，数据在多个节点上进行复制和存储。考虑到性能和一致性之间的权衡，Cassandra 提供了多种一致性级别，允许开发者根据应用需求选择适当的级别。
+
+也就是说，不同节点上的数据可能在某一时刻不完全一致，但是通过CASSANDRA的同步机制，这些数据最终会达到一致状态。这种特性被称为**最终一致性**。Cassandra的一致性级别指的是`操作完成时，数据库的一致性级别`。
+
+一致性级别表现在读写操作中：`系统需要多少个副本节点确认操作成功，才能认为该操作是成功的`。
+
+### 一致性级别分类
+
+1. One：只需要一个副本节点确认操作成功。
+2. Quorum：需要超过一半的副本节点确认操作成功。
+3. All：所有副本节点都需要确认操作成功。
+4. Local_One：只需要本地数据中心的一个副本节点确认操作成功。
+5. local_Quorum：需要本地数据中心超过一半的副本节点确认操作成功。
+6. Each_Quorum：每个数据中心都需要超过一半的副本节点确认操作成功。
+
+这里的Local指的就是`本地数据中心`啦，不是基于数据中心，就是基于整个集群了。
+
+示例： 
+```text
+假设你有两个数据中心，每个数据中心的复制因子（RF）都是 3。那么整个集群共有 6 个副本。使用 QUORUM 需要 4 个副本确认。这 4 个副本可能来自不同的数据中心，协调节点必须等待跨机房的网络通信，这会显著增加写操作和读操作的延迟。而使用 LOCAL_QUORUM 只需要本地数据中心的 2 个副本确认即可，这样可以减少跨机房的网络延迟，提高性能。
+```
+
+### 读一致性和写一致性
+
+写一致性很容易理解，就是在写入数据时，系统需要写入多个个副本。
+
+读一致性则稍微复杂一点：
+1. 向某个节点发起读请求，该节点则作为协调节点（coordinator node）；
+2. 协调节点会根据一致性级别，向所需的副本节点发送读请求；
+3. 协调节点收到足够数量的副本节点响应后，会将结果在内存中比对，选择最新的数据返回给客户端。
+
+#### 强一致性
+
+Cassandra 的经典规则是：如果写副本数（W）+ 读副本数（R）> 总副本数（RF），就能保证强一致性，也就是读到的数据一定是最新的。
+
+例如，如果你在写入数据时使用了`QUORUM`一致性级别，而在读取数据时也使用了`QUORUM`一致性级别，那么你就可以保证强一致性。因为读和写的副本一定有交集，也就意味着一定能读到最新的数据。
+
+## Cassandra 数据类型
+
+### 基本数据类型
+
+1. int：32位有符号整数
+2. bigint：64位有符号整数
+3. text：UTF-8编码的字符串
+4. boolean：布尔值，true 或 false
+5. float：32位单精度浮点数
+6. double：64位双精度浮点数
+7. uuid：通用唯一标识符（UUID）
+8. timestamp：时间戳，表示自1970年1月1日以来的毫秒数
+
+#### 为什么提供uuid类型？
+
+在mysql中，通常使用INT类型的自增id作为主键，这样可以保证唯一性和顺序性。而在cassandra中，由于其分布式特性，使用INT类型自增id作为主键存在以下问题：
+
+* 唯一性问题：在分布式环境中，多个节点可能同时生成相同的自增id，导致主键冲突。而避免冲突又需要全局锁，会带来单点瓶颈问题。
+* 不均匀问题：自增id会导致数据集中在某些节点上，造成数据分布不均匀，影响性能。
+
+而uuid则是通过算法来生成`均匀的随机值`，而且由于uuid的长度较长，几乎可以保证唯一性，因此在分布式环境中使用uuid作为主键是一个更好的选择。
+
+### 集合数据类型
+
+1. list：有序集合，允许重复元素
+2. set：无序集合，不允许重复元素
+3. map：键值对集合，键唯一，值可以重复
+
+```sql
+CREATE TABLE user_preferences (
+
+    user_id uuid PRIMARY KEY,
+    favorite_colors set<text>,
+    recent_activities list<text>,
+    settings map<text, text>
+
+);
+```
+
+### 用户定义类型
+
+用户定义类型（User Defined Types, UDTs）允许你创建自定义的数据类型，以便在表中使用。UDTs 可以包含多个字段，每个字段都有自己的数据类型。
+
+```sql
+CREATE TYPE address (
+    street text,
+    city text,
+    state text,
+    zip_code int
+);
+
+CREATE TABLE users (
+    user_id uuid PRIMARY KEY,
+    name text,
+    email text,
+    home_address frozen<address>,
+    work_address frozen<address>
+);
+```
+
+#### frozen关键字的作用
+`frozen` 关键字用于指定一个 UDT 或集合类型在存储时是不可变的。如果没有fronzen, 可以修改UDT或集合类型的单个字段，而不需要替换整个对象。
+
+使用 `frozen` 的主要原因是：
+1. **性能优化**：当一个 UDT 或集合类型被标记为 `frozen` 时，Cassandra 会将整个对象作为一个整体进行存储和检索，而不是将其拆分为单独的字段。这可以提高查询性能，尤其是在读取整个对象时。
+2. **数据一致性**：`frozen` 确保了在更新 UDT 或集合类型时，整个对象必须被替换，而不是部分更新。这有助于保持数据的一致性，避免部分更新导致的数据不一致问题。
+
+
 
 # 使用
 ## 基本操作
 
 Cassandra 使用 CQL（Cassandra Query Language）进行数据操作，语法类似 SQL。
 
-### 连接到 Cassandra
+### Cassandra连接
 ```bash
 cqlsh [host] [port] -u [username] -p [password]
 cqlsh -u [username] -p [password]  # 默认连接到本地 Cassandra
 cqlsh -u [username] # 通过交互输入密码
 ```
 
-### KeySpace 相关
-**CRUD操作**
+### 集群操作
+```sql
+-- 查看集群信息
+SELECT cluster_name, release_version, data_center, rack, bootstrapped FROM system.local;    # 查看本地节点信息
+SELECT peer, data_center, rack, release_version FROM system.peers;          # 查看集群中其他节点信息
+```
+
+### KeySpace 操作
 ```sql
 -- 创建 Keyspace
 CREATE KEYSPACE my_keyspace WITH REPLICATION = {
@@ -273,9 +386,7 @@ DESCRIBE KEYSPACES;
 USE my_keyspace;
 ```
 
-
-### Table 相关
-**CRUD操作：**
+### Table 操作
 ```sql
 -- 创建表
 CREATE TABLE my_keyspace.users (
@@ -292,7 +403,26 @@ DESCRIBE TABLE my_keyspace.users;
 DROP TABLE my_keyspace.users; 
 ```
 
-**索引操作：**
+### Row 操作
+```sql
+SELECT * FROM my_keyspace.users WHERE user_id = ...;
+INSERT INTO my_keyspace.users (user_id, name, age) VALUES (uuid(), 'Alice', 30);
+UPDATE my_keyspace.users SET age = 31 WHERE user_id = ...;
+DELETE FROM my_keyspace.users WHERE user_id = ...;
+```
+
+### Column 操作
+
+Cassandra 支持对表的列进行更改。你可以使用 `ALTER TABLE` 语句添加新列或删除已有列，但不能直接修改已有列的数据类型（需要先删除再添加）。常见操作如下：
+
+```sql
+ALTER TABLE my_keyspace.users ADD email TEXT;
+ALTER TABLE my_keyspace.users DROP age;
+```
+
+注意：删除列后，已有数据中的该列内容会被标记为删除（Tombstone），实际物理删除会在后台进行。
+
+### 索引操作
 ```sql
 -- 创建SAI索引
 CREATE INDEX lastname_sai_idx ON cycling.cyclist_semi_pro (lastname)
@@ -302,38 +432,21 @@ WITH OPTIONS = {'case_sensitive': 'false', 'normalize': 'true', 'ascii': 'true'}
 CREATE INDEX age_sai_idx ON cycling.cyclist_semi_pro (age)
 USING 'sai';
 ```
-### Row 相关
 
-**CRUD 操作**
-```sql
-SELECT * FROM my_keyspace.users WHERE user_id = ...;
-INSERT INTO my_keyspace.users (user_id, name, age) VALUES (uuid(), 'Alice', 30);
-UPDATE my_keyspace.users SET age = 31 WHERE user_id = ...;
-DELETE FROM my_keyspace.users WHERE user_id = ...;
+
+### 一致性操作
+
 ```
-
-
-
-## 集群操作
-
-### 查看集群状态
-```cqlsh
-SELECT cluster_name, release_version, data_center, rack, bootstrapped FROM system.local;    # 查看本地节点信息
-SELECT peer, data_center, rack, release_version FROM system.peers;          # 查看集群中其他节点信息
+CONSISTENCY ONE;          # 设置一致性级别为 ONE
+CONSISTENCY QUORUM;      # 设置一致性级别为 QUORUM
+CONSISTENCY ALL;          # 设置一致性级别为 ALL
+CONSISTENCY LOCAL_QUORUM;  # 设置一致性级别为 LOCAL_QUORUM
+CONSISTENCY LOCAL_ONE;     # 设置一致性级别为 LOCAL_ONE
+CONSISTENCY EACH_QUORUM;  # 设置一致性级别为 EACH_QUORUM
 ```
+> 注意，一致性级别是针对`当前会话`的设置，所有后续的读写操作都会使用该一致性级别，直到你再次更改它。
 
-## 列的更改
 
-Cassandra 支持对表的列进行更改。你可以使用 `ALTER TABLE` 语句添加新列或删除已有列，但不能直接修改已有列的数据类型（需要先删除再添加）。常见操作如下：
 
-**添加列：**
-```sql
-ALTER TABLE my_keyspace.users ADD email TEXT;
-```
 
-**删除列：**
-```sql
-ALTER TABLE my_keyspace.users DROP age;
-```
 
-注意：删除列后，已有数据中的该列内容会被标记为删除（Tombstone），实际物理删除会在后台进行。
