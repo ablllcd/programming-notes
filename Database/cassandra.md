@@ -19,6 +19,10 @@
     ```
 
 # 理论
+
+## 教程网址
+1. https://www.echo.cool/docs/database/cassandra/cassandra-data-modeling/cassandra-primary-key-design/
+
 ## 什么是 Cassandra
 
 Apache Cassandra 是一个开源的分布式 NoSQL 数据库系统，最初由 Facebook 开发。它以高可用性、可扩展性和容错性著称，适用于处理大规模结构化数据。Cassandra 采用无中心化的对等架构，支持多数据中心复制，能够实现无单点故障的数据存储。其数据模型基于宽列存储，适合写密集型和高吞吐量的应用场景，如物联网、日志收集和实时分析等。
@@ -160,6 +164,14 @@ Cassandra 的数据只按主键（分区键 + 聚簇列）组织：给出分区�
 所以下面三种写法的命运完全不同：
 
 ```sql
+create table users (
+    id int primary key,
+    name text,
+    age int
+);
+```
+
+```sql
 SELECT * FROM users;                 -- 合法，全表读一遍
 SELECT * FROM users WHERE id = 1;    -- 合法，直接定位
 SELECT * FROM users WHERE age > 20;  -- 默认报错！
@@ -237,14 +249,48 @@ WHERE keyspace_name = 'demo' AND table_name = 'users';
 
 ## Cassandra 表的设计原则
 
+与传统关系型数据库不同，Cassandra的数据模型是基于查询需求设计的，而不是基于实体关系模型（ER模型）。这意味着你需要根据应用程序的查询模式来设计表结构，而不是试图将数据规范化。
+
 ### 1. 基于查询设计表
-Cassandra 的 数据模型设计应围绕查询需求进行。与关系型数据库不同，Cassandra 不支持复杂的 JOIN 操作，因此需要为每个查询设计专门的表。
+Cassandra 的 数据模型设计应围绕查询需求进行。这部分主要针对主键设计，因为cassandra的查询要求**查询必须能够定位到具体的 partition，并且对 clustering columns 的过滤要符合主键顺序**。
 
-这部分主要针对主键设计，因为cassandra的查询要求**查询必须能够定位到具体的 partition，并且对 clustering columns 的过滤要符合主键顺序**。
+**示例**
+假设我们需要设计一个用户活动日志系统，记录用户的登录和操作日志。以下是我们的查询需求：
+* 查询某个用户的所有活动日志。
+* 查询某个用户在某个时间段内的活动日志。
 
-### 2. 避免过度规范化
+```sql
+CREATE TABLE user_activity_logs (
+    user_id UUID,
+    activity_time TIMESTAMP,
+    activity_type TEXT,
+    details TEXT,
+    PRIMARY KEY (user_id, activity_time)
+);
+```
 
-Cassandra 鼓励数据冗余，以避免复杂的 JOIN 操作。这意味着同一数据可能会在多个表中重复存储，以优化查询性能。
+### 2. 一个查询一张表
+
+Cassandra 的表设计应针对每个查询需求创建单独的表，而不是试图通过一个表满足所有查询需求。这种设计方式被称为“查询驱动建模”。
+
+
+**示例**
+要知道客户的需求往往是变化的，上刚刚的日志例子中，如果客户提了新需求：
+* 查询某个时间段内所有用户的活动日志。
+
+对此的最佳实践是创建一张新的表来满足这个查询需求，而不是在原有的表上增加复杂的索引或查询逻辑。
+
+```sql
+CREATE TABLE activity_logs_by_time (
+    activity_time TIMESTAMP,
+    user_id UUID,
+    activity_type TEXT,
+    details TEXT,
+    PRIMARY KEY (activity_time, user_id)
+);
+```
+
+> 当前这会导致数据冗余存储，但是这是 Cassandra 的设计哲学：通过冗余来换取查询性能和可扩展性。别忘了cassandra本身对写操作的优化是非常高效的，所以这种冗余存储不会带来太大的性能问题。
 
 ## Cassandra 一致性级别
 
