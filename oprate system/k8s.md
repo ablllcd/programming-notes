@@ -909,6 +909,13 @@ kubectl delete pod <pod-name>  # 删除Pod(会被Deployment等控制器自动重
 kubectl delete pod <pod-name> --grace-period=0 --force  #强制删除Pod
 ```
 
+### 更换Pod所在的Node
+```
+kubectl cordon <node-name>  # 标记当前节点为不可调度
+kubectl delete pod <pod-name>  # 删除Pod，Deployment会在其他节点上重建Pod
+kubectl uncordon <node-name>  # 取消节点不可调度状态
+```
+
 ### 操作Namespace
 ```
 kubectl -n <namespace-name> <command> # 在指定命名空间下执行命令
@@ -1001,6 +1008,30 @@ kubectl describe node <node-name>  # 查看节点的详细描述，包括资源�
 2. 创建一个pod的yaml文件，指定image和其他配置。
 3. 使用kubectl apply -f pod.yaml来创建pod。
 ```
+
+## 实例解析
+
+### worker节点换IP后重新接入，依旧能被识别为原来的节点
+
+#### 背景
+
+测试环境有两条机器：master和worker-1，并且K8S中运行着`dhcp pod`和`vpp pod`。Master和worker-1已经构成了集群，worker-1的固定node-ip为10.168.0.14，master固定node-ip为10.168.0.100。
+
+> vpp负责接管物理网口，并提供一个抽象的vpphost网口
+
+#### 整体流程
+
+1. worker-1 重启，并使用新的网口接入集群，此时DHCP 分配了新的 IP 地址：10.168.0.15
+2. kubelet 启动，此时kubelet使用写死的参数 `--node-ip=10.168.0.14`，向apiserver注册节点信息
+3. kubelet 报错 "node IP: 10.168.0.14 not found in the host's network interfaces"，因为它使用的 node-ip 与实际网口的 IP 不匹配，但这没什么影响。
+4. apiserver 通过 kubelet 的`hostname`识别到它是worker-1节点，并且它的 Node 对象已经存在，所以不会创建新的 Node 对象，而是继续使用原来的 Node 对象，设置node状态为Ready。
+5. Vpp作为daemonset，会为每个Node创建POD。
+6. worker-1的kubelet通过apiserver获取到属于自己的VPP POD信息，会在自己本地启动VPP程序
+7. VPP启动后，会接管物理网口，并创建一个tap网口vpphost，vpphost的IP地址会被设置为node ip，worker-1也就能继续使用原来的node-ip。
+
+#### 核心要点
+* kubelet注册节点时，apiserver是通过hostname来识别节点的，而不是通过自身的IP。
+* pod不是由master分发给节点的，而是由节点通过自己的Kubelet向apiserver获取属于自己的pod信息，然后在本地启动pod。
 
 # Kubectl
 
