@@ -523,6 +523,260 @@ NodePort 类型会额外多出一条规则（通常在 KUBE-NODEPORTS 链里）�
 2. 每台节点上的 kube-proxy 都盯着 apiserver。它看到这个 Service 后，就在自己这台节点上把 30080 端口变成该 Service 的入口，并更新 iptables/IPVS 规则。
 
 
+### 集群 DNS：CoreDNS 与 NodeLocal DNSCache
+
+一句话分工：**CoreDNS 是唯一“认识” `*.cluster.local` 的权威服务器**（Deployment，跑在 `kube-system`）；**NodeLocal DNSCache 是每节点一个的前置缓存/转发代理**（DaemonSet，`hostNetwork: true`）。Pod 的 DNS 查询先落到本节点的 NodeLocal，由它决定“本地直接回”还是“转发给 CoreDNS”。前者管答案，后者管距离。
+
+下面所有 IP 都来自同一套示例环境，先看环境再讲链路。
+
+#### 1. 示例环境
+
+本节只用到四个值：
+
+| 是谁 | 示例值 | 怎么查 |
+| :--- | :--- | :--- |
+| CoreDNS 的 Service | `coredns`，ClusterIP **10.233.0.3**（Deployment，2 副本） | `kubectl -n kube-system get svc coredns` |
+| NodeLocal 监听地址 | **169.254.25.10**（每节点相同，DaemonSet + `hostNetwork`） | `kubectl -n kube-system get ds nodelocaldns` |
+| 上游 DNS | `114.114.114.114`（实际取自节点 `/etc/resolv.conf`） | 节点上 `cat /etc/resolv.conf` |
+| 要新增的内部域名 | `wewenet.com` → `10.168.0.50` | —（本节虚构的例子） |
+
+两点补充：
+
+* CoreDNS 的 **Pod IP 会随重建变化**（如 `10.233.64.17`），所以任何配置里只能写 Service 的 VIP `10.233.0.3`，不能写 Pod IP。kubeadm 集群里这个 Service 常叫 `kube-dns`（历史名），命令里换成实际名字。
+* NodeLocal 是 `hostNetwork`，它的 Pod IP **就是节点 IP**；真正对外服务的是那个每节点相同的 link-local 地址 `169.254.25.10`。
+
+#### 2. 两者在链路里的位置
+
+```
+Pod（/etc/resolv.conf: nameserver 169.254.25.10）
+   │
+   ▼
+worker-1 上的 NodeLocal（dummy 网卡 nodelocaldns，监听 169.254.25.10:53）
+   ├─ zone wewenet.com      → hosts 直接回 10.168.0.50
+   ├─ zone cluster.local 等 → forward 10.233.0.3
+   │     └ 再经 kube-proxy DNAT 到某个 CoreDNS Pod（2 副本，如 10.233.64.17）
+   │       ├─ kubernetes 插件：回答 *.cluster.local
+   │       └─ forward：其它域名再走上游
+   └─ 其它（.:53）          → forward 上游 114.114.114.114
+
+旁路：hostNetwork Pod、节点自身、集群外机器用节点 /etc/resolv.conf，
+      既不经过 NodeLocal，也不经过 CoreDNS。
+```
+
+#### 3. 加一个域名：写进 NodeLocal 还是 CoreDNS？
+
+**先说结论：如果目标只是“让集群里的 Pod 能解析这个域名”，只写 NodeLocal 就够了；写 CoreDNS 不会让解析结果更好，只是多了一个配置点。**
+
+这个选择是**不对称**的（前提：集群已启用 NodeLocal，`clusterDNS` 指向 169.254.25.10）：
+
+| 只写这里 | 结果 |
+| :--- | :--- |
+| 只写 NodeLocal 的 `hosts` 块 | **生效**：所有普通 Pod 都能解析 |
+| 只写 CoreDNS 的 `hosts` 块 | **不生效**：查询在 NodeLocal 的 `.:53` 块就被转发给上游了，CoreDNS 从头到尾没被问过 |
+
+原因是第 2 节的链路：NodeLocal 默认只把 `cluster.local` / `in-addr.arpa` / `ip6.arpa` 交给 CoreDNS，其它域名在 `.:53` 块直接问上游。想让 CoreDNS 里那条记录被 Pod 用上，必须**再**在 NodeLocal 里给该 zone 加一个 `forward . 10.233.0.3` 的 server 块。两处都配好之后，Pod 得到的答案和只写 NodeLocal **完全一样** —— 所以 CoreDNS 不会让解析变得更正确，它只是换了个存放位置。
+
+**那写 CoreDNS 到底有什么优势？** 只有下面四种，且没有一条是“让 Pod 解析得更准”：
+
+| 场景 | 为什么只有 CoreDNS 覆盖得到 |
+| :--- | :--- |
+| 有客户端直接指定 `10.233.0.3` | 某些 chart 里 Pod 的 `dnsConfig.nameservers`、排障时的 `dig @10.233.0.3`；这些查询根本不经过 NodeLocal |
+| 集群没有启用 NodeLocal | 那时 kubelet 的 `clusterDNS` 就是 10.233.0.3，NodeLocal 里的配置根本不存在 |
+| 记录要长期维护、跨集群复用 | NodeLocal 是**可选**组件，名字 / ConfigMap 结构 / 是否启用都随发行版变；记录写在它里面等于绑死在这套部署上，卸载、替换或换集群就丢 |
+| 可达性 | `10.233.0.3` 是可路由的 Service VIP，节点和任何 Pod 都能到；`169.254.25.10` 只在本节点网络命名空间内有效 |
+
+**写 CoreDNS 的代价**：要改两处（CoreDNS 加记录 + NodeLocal 加 forward 块），漏掉后者就是静默失效，或静默解析到公网地址；而且还要等 NodeLocal 缓存过期。
+
+**四个坑**
+
+* **覆盖顺序**：NodeLocal 先回答。同一个域名两处都写且值不同时，**NodeLocal 赢**，CoreDNS 那份永远用不上。调试时“改了 CoreDNS 没反应”，先想想是不是 NodeLocal 的 `hosts` 挡住了。
+* **缓存 30s**：只在 CoreDNS 改值，Pod 侧要等 NodeLocal 缓存过期（≤30s）才看到新值，看起来像“没生效”。
+* **静默走公网**：如果这个域名是公网注册过的，写错层不会报 NXDOMAIN，而是解析到**公网 IP** —— 症状是“能解析、连错地方”，比 NXDOMAIN 难查。
+* **升级会被覆盖**：`coredns` 和 `nodelocaldns` 这两个 ConfigMap 通常都由安装器（kubespray / helm）管理，`kubectl edit` 改的内容在下次升级时可能被模板重写。记录要落到自己的 values / patch / GitOps 里，否则升级后静默丢失。
+
+（附注：`hosts` 插件会为 A 记录**自动生成 PTR** 反向记录，不想要时加 `no_reverse`。）
+
+**怎么选**
+
+| 你的情况 | 做法 |
+| :--- | :--- |
+| 单集群、已启用 NodeLocal、只有业务 Pod 要用 | **只写 NodeLocal**，一处改完，不必维护两份 |
+| 有 Pod 的 `dnsConfig.nameservers` 写死 10.233.0.3，或要从节点 shell 直接查 | 写 CoreDNS，并把该 zone 在 NodeLocal 里 forward 过去 |
+| 记录要长期进 GitOps、多集群复用 | 写 CoreDNS，或者干脆写上游权威 DNS，两个代理只做转发 |
+| 临时覆盖某个公网域名（如镜像仓库走内网） | 写 NodeLocal，CoreDNS 不用动 |
+
+**方案一：只写 NodeLocal**（单集群场景推荐）—— 就是在 4.2 那份 NodeLocal Corefile 里加一个 `wewenet.com` 的 server 块，内容不再重复。
+
+**方案二：写 CoreDNS**（必须同时改 NodeLocal，否则不生效）
+
+```text
+# CoreDNS 的 Corefile 里加
+wewenet.com:53 {
+    errors
+    cache 30
+    reload
+    hosts {
+        10.168.0.50 git.wewenet.com
+        fallthrough
+    }
+    forward . /etc/resolv.conf
+}
+```
+
+```text
+# NodeLocal 的 Corefile 里加（关键：把该 zone 从走上游改为交给 CoreDNS）
+wewenet.com:53 {
+    errors
+    cache 30
+    reload
+    bind 169.254.25.10
+    forward . 10.233.0.3
+    prometheus :9253
+}
+```
+
+**验证：三条 `dig` 对照**
+
+```bash
+dig @169.254.25.10 git.wewenet.com     # ① Pod 的默认路径（NodeLocal）
+dig @10.233.0.3    git.wewenet.com     # ② 绕过 NodeLocal，直连 CoreDNS
+dig @114.114.114.114 git.wewenet.com   # ③ 直达上游
+```
+
+判定：① 返回内网 IP 才叫“Pod 真的用上了”；① 不通但 ② 通 → NodeLocal 缺 forward 块或还没生效；①② 都不通但 ③ 通 → 记录没下发（看 ConfigMap 是否已同步）。
+
+#### 4. 两份 Corefile 逐块讲解
+
+**4.1 CoreDNS 的 Corefile**（`kubectl -n kube-system get cm coredns -o yaml`）
+
+```text
+.:53 {
+    errors
+    health { lameduck 5s }
+    ready
+    kubernetes cluster.local in-addr.arpa ip6.arpa {
+        pods insecure
+        fallthrough in-addr.arpa ip6.arpa
+        ttl 30
+    }
+    prometheus :9153
+    forward . /etc/resolv.conf        # ← 上游：读 CoreDNS Pod 自己的 resolv.conf（即节点 DNS）
+    cache 30
+    loop
+    reload
+    loadbalance
+}
+```
+
+| 插件 | 作用 |
+| :--- | :--- |
+| `errors` | 出错时打日志，排错第一现场 |
+| `health` / `ready` | 给 kubelet 的探针用，`lameduck 5s` 让退出前先把请求处理完 |
+| `kubernetes` | **唯一认识 `*.cluster.local` 的地方**，用 Service/Endpoint 数据生成 `<service>.<namespace>.svc.cluster.local` 记录；`ttl 30` 是它返回记录的 TTL |
+| `forward . /etc/resolv.conf` | 不属于上面的 zone 的域名全交给上游 |
+| `cache 30` | CoreDNS 自己的缓存，TTL 上限 30s |
+| `loop` / `reload` / `loadbalance` | 防环路、配置热加载、多上游时轮询 |
+
+**4.2 NodeLocal DNSCache 的 Corefile**（`kubectl -n kube-system get cm nodelocaldns -o yaml`，略有精简）
+
+```text
+cluster.local:53 {
+    errors
+    cache {
+        success 9984 30       # 成功记录：最多 9984 条，缓存 30s
+        denial  9984 5        # 失败记录：negative caching，缓存 5s
+    }
+    reload
+    loop
+    bind 169.254.25.10        # 只在本节点的 link-local 地址上监听
+    forward . 10.233.0.3 {    # ← 集群内域名交回 CoreDNS 的 Service VIP
+        force_tcp             # 用 TCP，避开 UDP 丢包/截断
+    }
+    prometheus :9253
+    health 169.254.25.10:9254
+}
+
+# 另有两个同样的块 in-addr.arpa:53 / ip6.arpa:53（反向解析），也 forward 到 10.233.0.3，略
+
+.:53 {
+    errors
+    cache 30
+    reload
+    loop
+    bind 169.254.25.10
+    forward . /etc/resolv.conf   # ← 其它域名直接走上游，绕开 CoreDNS
+    prometheus :9253
+}
+
+wewenet.com:53 {
+    errors
+    cache 30
+    reload
+    bind 169.254.25.10
+    hosts {
+        10.168.0.50 git.wewenet.com
+        10.168.0.50 registry.wewenet.com
+        fallthrough          # 没列出的子域名继续往下走 forward
+    }
+    forward . /etc/resolv.conf
+    prometheus :9253
+}
+```
+
+几个必须理解的细节：
+
+* **一个 `zone:port { }` 就是一个 server 块**，CoreDNS 按 **最长匹配的 zone** 选块。`cluster.local` 的请求不会进 `.:53`，`git.wewenet.com` 会进 `wewenet.com` 而不是 `.:53`。
+* 块内的 `forward .` 里的 `.` 指“**本块负责的整个 zone**”，不是“所有域名”。所以 `cluster.local:53` 块里的 `forward .` 只把 cluster.local 下的名字发给 CoreDNS。
+* 每个块都要自己写 `bind 169.254.25.10`，否则会在 `0.0.0.0:53` 上监听——NodeLocal 是 `hostNetwork`，那会和节点上其它占用 53 端口的进程冲突。
+* `hosts` 后面跟的 `fallthrough` 很关键：它让 `hosts` 里没匹配到的记录继续交给下一个插件（`forward`），这样 `wewenet.com` 下新增的公网子域名不用改配置也能解析。
+
+#### 5. 为什么要多这一层：收益与代价
+
+**收益**
+
+* **省掉一层 Service DNAT / conntrack**：同节点 link-local 转发，不建 conntrack 表项；UDP:53 丢包要等 5s 超时重试的老问题基本被消掉。
+* **本地命中**：延迟低；热点 Service 名不再打到 CoreDNS，副本数不用跟着 Pod 数涨。
+* **支持 negative caching**：CoreDNS 的 `cache` 默认不缓存失败应答，NodeLocal 的 `denial` 会缓存 5s。
+* **每节点独立 metrics**（`:9253`）与独立故障域：某节点缓存还能顶住 CoreDNS 的短暂抖动。
+
+**代价与限制**
+
+* **多一个组件挂在必经路径上**：某节点的 nodelocaldns 挂了，该节点所有 Pod 的 DNS 就全挂（跨节点不受影响），`health` 探针要配好。
+* **只覆盖“DNS 指向 169.254.25.10”的 Pod**：hostNetwork Pod、`dnsPolicy: Default`、自定义 `dnsConfig` 的 Pod、节点本身、集群外机器都不经过它（见第 3 节）。
+* **地址不能复用，改动也不是立即生效**：`169.254.25.10` 只在节点本地有效；改 ConfigMap 要等 kubelet 同步 + `reload`，约 1~2 分钟。
+
+#### 6. 改配置与验证
+
+改 NodeLocal 的解析规则（比如新增一条 `wewenet.com` 静态记录）：
+
+```bash
+kubectl -n kube-system edit cm nodelocaldns      # 改 Corefile 里的 hosts 块
+# 之后等 kubelet 把 ConfigMap 同步到节点上的挂载文件，
+# nodelocaldns 的 reload 插件检测到变化自动重载，约 1~2 分钟生效，Pod 不需重启
+```
+
+验证按“从内到外”的顺序做，能快速定位问题卡在哪一段：
+
+```bash
+# ① 组件都在吗
+kubectl -n kube-system get pods -o wide | grep -E 'coredns|nodelocaldns'
+
+# ② 节点上直接问 NodeLocal（验证缓存层；顺便确认地址挂在 dummy 网卡上）
+ip addr show nodelocaldns          # 应有 inet 169.254.25.10/32
+dig @169.254.25.10 git.wewenet.com
+
+# ③ 绕过 NodeLocal 直连 CoreDNS（验证 CoreDNS）
+kubectl run -it --rm dnstest --image=busybox:1.36 --restart=Never -- \
+  nslookup git.wewenet.com 10.233.0.3
+
+# ④ 走 Pod 的默认路径（验证完整链路）
+kubectl run -it --rm dnstest --image=busybox:1.36 --restart=Never -- \
+  nslookup git.wewenet.com
+```
+
+判定方法：③ 通 ④ 不通 → 问题在 NodeLocal（缺 forward 块 / 还没生效）；③④ 都通但应用报解析失败 → 是应用自己的 `dnsPolicy` / `dnsConfig` / search 域问题。
+
+
 ### Namespace的作用
 
 Namespace 位于 Kubernetes 的逻辑组织层，具体位置如下：
@@ -693,6 +947,10 @@ sco-harbor-harbor-ingress   <none>   core.harbor.local   10.168.0.100,10.168.0.5
 * Ports：Ingress Controller 监听的端口，发向这个端口的请求会被Ingress Controller处理
 
 一句话来说：客户端访问 ADDRESS:PORTS 时（客户端所用的DNS解析 Host 到 ADDRESS），只要 HTTP 请求头中的 Host 字段匹配了 HOSTS 列表里的域名，这个请求就会被该 Ingress 资源处理并转发。
+
+#### 8. 不同NameSpace下的Ingress
+
+在K8S中，Ingress资源是属于特定NameSpace的。在特定NameSpace下的Ingress资源只能管理该NameSpace下的Service资源，不能跨NameSpace访问其他NameSpace下的Service资源。而Ingress Controller是集群级别的组件，它会监听所有NameSpace下的Ingress资源，构建全局的路由规则。所以所有NameSpace下的Ingress都会生效。
 
 
 ### 数据存储类型
