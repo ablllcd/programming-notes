@@ -295,6 +295,11 @@ find /path/to/search -name "filename"  # 在指定路径下查找文件
 find /path/to/search -type f -name "*.txt"  # 查找指定路径下的所有 .txt 文件
 ```
 
+### 创建自定义大小的文件
+```bash
+dd if=/dev/zero of=filename bs=1M count=100  # 实际写入一个大小为100MB的文件
+```
+
 ## 下载/安装/解压操作
 
 ### 压缩文件

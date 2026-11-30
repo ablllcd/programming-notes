@@ -254,12 +254,16 @@ reset 命令会以特定的顺序重写 HEAD，暂存区和工作目录。在你
 
 ## 分支操作
 
-### 基本操作
+分支本质上只是指向某次提交的轻量指针。围绕它只有三类操作：本地分支的增删改查与合并、远程分支的获取与推送、以及把两者绑定起来的跟踪分支。下面按这三层组织。
 
-```
+### 本地分支
+
+```bash
 # 查看分支
 git branch
-git branch -a  #查看所有分支，包括远程分支
+git branch -a          # 查看所有分支，包括远程分支
+git branch -r          # 查看远程分支
+git branch -vv         # 查看分支对应的远程分支
 
 # 创建分支
 git branch <branchname>
@@ -269,81 +273,34 @@ git checkout <branchname>
 
 # 删除分支
 git branch -d <branchname>
-```
 
-### 合并分支
-
-```
-# 将当前分支与<branchname>合并
+# 合并分支：将 <branchname> 合并到当前分支
 git merge <branchname>
+
+# 拷贝分支：将分支 A 的内容拷贝到当前分支
+git checkout A -- .
 ```
 
 ### 远程分支
-在拉取仓库或者克隆仓库后，git clone 下载了所有分支的全部数据，但只给你创建一个可修改的本地分支。其他分支必须手动 checkout 才能在本地上修改。
 
-**只拉取远程分支**
-
-```
-git clone -b <分支名> <仓库地址>
-```
-
-**切换到远程分支：**
-```
-git checkout -b <branchname> <remote>/<branchname>
-git switch <remoteBranchname>  # git 2.23 之后的版本可以使用 switch 命令
-```
-
-这是创建一个新的本地分支，并将其设置为跟踪远程分支。之后就可以在本地分支上进行修改和提交了。
-
-如果直接切换到远程分支：
+clone 会下载所有分支的全部数据，但工作区只创建一个可修改的本地分支（通常是默认分支），其他分支必须手动 checkout 才能修改；直接 checkout 远程分支会进入分离头指针（detached HEAD）状态，此时只能查看、不能提交，要修改必须先新建本地分支并切换过去。
 
 ```bash
-git checkout <remote>/<branchname>
-```
+# 拉取远程分支
+git clone -b <分支名> <仓库地址>    # 拉取指定分支
 
-这是切换到一个分离头指针（detached HEAD）状态，在这个状态下你可以查看远程分支的内容，但不能直接修改和提交。要修改和提交，必须先创建一个新的本地分支并切换到它。
+# 切换到远程分支
+git checkout <remote>/<branchname>  # 直接切换到远程分支，进入分离头指针状态
+git checkout -b <branchname> <remote>/<branchname>  # 创建本地分支并切换过去，设置为跟踪 <remote>/<branchname>
+git switch <remoteBranchname>   # 切换到远程分支，自动创建本地分支并设置为跟踪远程分支
 
-**操作远程分支：**
+# 关联本地和远程分支
+git push <remote> <branch>      # 将本地分支推送到远程仓库，并创建远程分支
+git branch -u <remote>/<branch>  # 为本地分支设置上游分支（即关联远程分支）
+git push -u <remote> <branch>   # 将本地分支推送到远程仓库，并创建远程分支，同时将本地分支与远程分支关联起来
 
-```bash
-# 将本地branch分支推送到remote仓库的branch分支； 如果远程仓库没有该分支，则会创建一个新的远程分支
-git push <remote> <branch>
-
-# 创建远程分支后，将本地分支与远程分支关联起来
-git push -u <remote> <branch>
-
-# 删除远程仓库中的分支
+# 删除远程分支
 git push <remote> --delete <branch>
-```
-
-### 跟踪分支
-
-由于每次 push 或者 pull 时都需要指出本地分支以及对应的远程分支，为了方便，可以将本地分支和远程分支进行绑定，从而成为跟踪分支。跟踪分支知道自己对应的远程分支，进行 push 和 pull 操作时更加简洁:
-
-```bash
-# 指定当前分支的远程分支为<remote>/<branch>
-git branch -u <remote>/<branch>
-git branch --set-upstream-to <remote>/<branch>
-
-# 从远程分支创建跟踪分支
-git checkout -b <branch> <remote>/<branch>
-
-# 当前分支推送到对应的远程分支
-git push
-
-# 当前分支拉去对应的远程分支
-git pull
-
-# 查看分支对应的远程分支
-git branch -vv
-```
-
-### 拷贝分支
-
-如果我们想要将一个分支的内容拷贝到另一个分支上，可以使用以下命令：
-
-```bash
-git checkout A -- .     # 将分支A的内容拷贝到当前分支
 ```
 
 

@@ -1133,6 +1133,19 @@ Repo（Chart Repository）是一个用于存储和分享打包好的 Chart 的 H
 
 ## 常见操作
 
+### 小技巧
+1.  除了apply -f xxx.yaml外，还可以通过管道命令在命令行中写yaml文件。
+```
+cat <<EOF | kubectl apply -f -
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: pvc-expand-test
+  labels:
+    app.kubernetes.io/name: longhorn-pvc-expand-demo
+EOF
+```
+
 ### 判断本机K8S是否正常
 ```
 systemctl status kubelet    # 查看 kubelet 服务状态 
