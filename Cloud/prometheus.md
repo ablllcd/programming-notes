@@ -192,34 +192,70 @@ Prometheus 默认采用 **拉（pull）** 模型，而不是等别人推数据�
 * **Alertmanager**：接收 Prometheus 发来的告警，做去重、分组、抑制、静默，再路由到通知渠道。
 * **Pushgateway**：短任务指标的中转站，可选。
 
-## 最小可用配置
+## 配置
+
+Prometheus 只有一份主配置 `prometheus.yml`；告警规则写在单独文件里，由 `rule_files` 引用。Alertmanager 是独立进程，用自己的 `alertmanager.yml`，与 Prometheus 互不影响。
+
+配置文件放哪没有硬性规定，由启动参数 `--config.file` 决定（默认 `prometheus.yml`，相对路径按进程工作目录解析）。官方 Docker 镜像放在 `/etc/prometheus/prometheus.yml`、数据目录 `/prometheus`；systemd 包放在 `/etc/prometheus/prometheus.yml`、数据目录 `/var/lib/prometheus/`。**路径建议写绝对路径**，否则换一种启动方式就可能"文件明明在，却加载不到"。
+
+### 一份最小配置，逐块解释
 
 `prometheus.yml`：
 
 ```yaml
+# 全局默认值，单个 job 可以覆盖
 global:
-  scrape_interval: 15s        # 多久抓一次
-  evaluation_interval: 15s    # 多久评估一次告警规则
+  scrape_interval: 15s        # 抓取间隔；不写默认 1m，实际常用 15s
+  evaluation_interval: 15s    # 告警 / 记录规则的评估间隔
 
+# 规则文件，支持 glob；相对路径按工作目录解析，建议绝对路径
 rule_files:
-  - "alert.rules.yml"         # 告警规则文件（可选）
+  - "/etc/prometheus/alert.rules.yml"
 
+# 告警发送目标：不配则告警只显示在 UI 里，不会真正通知
 alerting:
   alertmanagers:
     - static_configs:
         - targets: ["alertmanager:9093"]
 
+# 抓取任务：一个 job 对应一类目标
 scrape_configs:
-  - job_name: "prometheus"    # 抓自己
+  - job_name: "prometheus"    # job 名会自动变成指标的 job 标签
     static_configs:
-      - targets: ["localhost:9090"]
+      - targets: ["localhost:9090"]   # 会去 GET http://localhost:9090/metrics
 
-  - job_name: "node"          # 抓主机指标
+  - job_name: "node"
     static_configs:
       - targets: ["node-exporter:9100"]
 ```
 
-`docker-compose.yml` 快速体验：
+几个注释里看不出来的点：
+
+* `scrape_interval` 不写时默认 60 秒；`evaluation_interval` 同理。
+* 默认抓 `http://<target>/metrics`；换路径用 `metrics_path`，换协议用 `scheme: https`。
+* 要给一组目标统一加标签，写在 `static_configs` 条目里：`labels: {env: "prod"}`，标签会附加到样本上。
+* Prometheus 自动给样本加 `job` 和 `instance` 两个标签：前者来自 `job_name`，后者来自 target 地址。
+* 抓取失败不会让进程报错退出，只会让 `up{job=...,instance=...}` 变成 0。
+
+### 启动参数
+
+| 参数 | 默认值 | 作用 |
+| --- | --- | --- |
+| `--config.file` | `prometheus.yml` | 主配置路径 |
+| `--storage.tsdb.path` | `data/` | 数据目录 |
+| `--storage.tsdb.retention.time` | `15d` | 数据保留时长 |
+| `--web.listen-address` | `:9090` | 监听地址 |
+
+```bash
+prometheus \
+  --config.file=/etc/prometheus/prometheus.yml \
+  --storage.tsdb.path=/var/lib/prometheus \
+  --web.listen-address=:9090
+```
+
+### 快速跑起来（docker-compose）
+
+把上面的配置和一份 `alert.rules.yml` 挂进容器：
 
 ```yaml
 services:
@@ -230,6 +266,11 @@ services:
       - ./alert.rules.yml:/etc/prometheus/alert.rules.yml   # 文件要先存在，否则会被 Docker 建成目录
     ports:
       - "9090:9090"
+
+  alertmanager:
+    image: prom/alertmanager:latest   # 先用镜像自带默认配置，真实通知要换 alertmanager.yml
+    ports:
+      - "9093:9093"
 
   node-exporter:
     image: prom/node-exporter:latest
@@ -249,8 +290,21 @@ docker compose up -d
 启动后：
 
 * http://localhost:9090 —— Prometheus 自带 UI；`Status → Targets` 看抓取状态，`Graph` 里跑 PromQL。
+* http://localhost:9093 —— Alertmanager UI，看收到哪些告警。
 * http://localhost:9100/metrics —— 直接看 exporter 输出的原始指标。
 * http://localhost:3000 —— Grafana，添加 Prometheus 数据源（URL 用 `http://prometheus:9090`），再导入 Node Exporter 面板（如 ID `1860`）。
+
+### 改完怎么生效
+
+* **抓取、规则配置**：`SIGHUP` 或 `curl -X POST http://localhost:9090/-/reload`（需启动时加 `--web.enable-lifecycle`），不用重启进程。
+* **启动参数**：必须重启进程。
+* **Alertmanager 配置**：它自己独立重载（`SIGHUP` 或 `/-/reload`），和 Prometheus 无关。
+* 改之前先校验：
+
+```bash
+promtool check config /etc/prometheus/prometheus.yml
+promtool check rules /etc/prometheus/alert.rules.yml
+```
 
 生产环境一般还会用 service discovery（`kubernetes_sd_configs`、`file_sd_configs`、Consul 等）代替手写 `static_configs`，这里先略过。
 
@@ -303,6 +357,25 @@ sum(rate(http_requests_total{status=~"5.."}[5m]))
 常用聚合符：`sum`、`avg`、`min`、`max`、`count`、`topk`；常用函数：`rate`、`irate`、`increase`、`histogram_quantile`、`absent`、`up`。
 
 小技巧：`up == 0` 能立刻列出所有抓取失败的目标，是排查"数据为什么没了"的第一条查询。
+
+**查询结果为空？** UI 显示 `Empty query result` 且没有红色报错，说明查询合法、只是没有时序匹配。按顺序排查：
+
+1. **指标不存在**：`http_requests_total` 只是本文的示例，只有应用埋点或 exporter 暴露后才会出现在库里。先查 `up` 或 `node_cpu_seconds_total`，确认数据是通的。
+2. **目标没抓到**：`Status → Targets` 看是否 DOWN，或查 `up == 0`。
+3. **标签写错**：`=` 是精确匹配、`=~` 才是正则，大小写敏感。
+4. **时间不对**：范围查询的时间段里，指标可能还没开始采集。
+
+列出当前实际存在的指标名（也可以用 UI 输入框的自动补全）：
+
+```promql
+count by (__name__) ({__name__=~".+"})
+```
+
+或走接口：
+
+```bash
+curl -s 'http://localhost:9090/api/v1/label/__name__/values' | jq -r '.data[]' | head
+```
 
 ### PromQL 是怎么执行的
 
