@@ -2,61 +2,199 @@
 
 类的特性为：封装，继承和多态。其中多态稍微复杂一点，其表现形式为类方法的重写和父类引用子类。
 
-# 访问修饰符
+# 可访问性 vs 作用域
 
-访问修饰符就是规定该字段，方法或者类能否被`访问`。这个访问由两个因素构成：
+## 两个概念
 
-1. 访问该方法，字段，类时的`位置`在哪
-2. 访问该方法，字段，类的`实例`是什么
+* **作用域（Scope，JLS 6.3）**：这个名字在这一行指向谁 —— 名字解析问题。
+* **可访问性（Accessibility，JLS 6.6）**：指向的那个成员准不准用 —— 权限问题。
 
-访问的语句要在方法中，方法一定数据某个类，这就决定了`位置`；而访问需要通过对象，这就是`实例`。
+编译器先解析名字，再查权限，所以报错分两类。看例子最清楚。
 
-## 修饰符类型
-
-而java中的访问修饰符有四个：
-
-![alt text](imgJavaClass/qualifier.png)
-
-* default （即默认，什么也不写）: 在同一包内可见，不使用任何修饰符。使用对象：类、接口、变量、方法。
-* private : 在同一类内可见。使用对象：变量、方法。 注意：不能修饰类（外部类）
-
-* public : 对所有类可见。使用对象：类、接口、变量、方法
-
-* protected : 对同一包内的类和所有子类可见。使用对象：变量、方法。 注意：不能修饰类（外部类）
-
-protected比较特殊，子类在不同包时能否访问，取决于引用类型。
-
-### protected
-
-protect方法的位置在同一包下可见，而在不同包的子类下就不一定了。
+### 例 1：作用域过了，可访问性被拒
 
 ```java
-// 定义父类和protected方法
-package pack1;
+class A {
+    private int secret;
+    void self() { secret = 1; }     // ok：同一个类体，名字命中且有权
+}
 
+class B {
+    void f() {
+        new A().secret = 1;         // error: secret has private access in A
+    }
+}
+```
+
+报错说的是「找到了但不准用」，而不是「找不到」——名字解析成功了，卡在第二个关卡。
+
+### 例 2：作用域就没过
+
+```java
+void f() {
+    if (true) {
+        int x = 1;
+    }
+    System.out.println(x);          // error: cannot find symbol: x
+}
+```
+
+`x` 只在块内是名字，块外这个名字根本不存在，谈不上权限。
+
+### 例 3：protected 的报错属于哪一类
+
+```java
+// pack1.Father
 public class Father {
-    protected void protectedMethod(){
+    protected void protectedMethod() {
         System.out.println("This is protect method");
     }
 }
 ```
 
 ```java
-// 位置：不同包，子类
-package pack2;
-import pack1.Father;
-
+// pack2.Son —— 位置：不同包，子类
 public class Son extends Father {
     public static void main(String[] args) {
-        Father father = new Father();
-        father.protectedMethod();       // 报错：因为当前类在不同包下是不可以访问protected
         Son son = new Son();
-        son.protectedMethod();          // ok：因为子类在不同包可以访问protected
+        son.protectedMethod();   // ok：限定类型 Son 是子类
+
         Father f2 = new Son();
-        f2.protectedMethod();           // 报错：引用为当前类，实际对象为子类时，访问修饰符按引用类型来判断
+        f2.protectedMethod();    // error: protectedMethod has protected access in Father
     }
 }
 ```
+
+名字解析到了 `Father.protectedMethod`，作用域没问题；失败的是可访问性——`protected` 要求限定表达式的静态类型必须是子类，而 `f2` 的声明类型是 `Father`，实际指向什么对象没用。
+
+### 例 4：反直觉——「类外不可访问」不是规则
+
+```java
+class Outer {
+    private int v = 1;
+    class Inner {
+        int get() { return v; }     // ok：Outer 和 Inner 同属一个 nest
+    }
+}
+```
+
+权限只认 JLS 6.6 的条文，不认「外面/里面」的直觉。
+
+## 作用域：代码里在哪能写出这个名字
+
+| 写什么 | 能用的范围 |
+|---|---|
+| 字段、方法 | 整个类体（实例方法、静态方法、构造器、嵌套类里都能直接写名字）|
+| 局部变量 | 从声明那一行到所在 `{}` 结束 |
+| 形参 | 整个方法体 |
+| `for (int i …)` 的 `i` | for 头部 + 循环体 |
+| 类名 | 整个 `.java` 文件 |
+
+```java
+class ScopeDemo {
+    int field = 1;                     // 作用域：整个类体
+
+    void work(int param) {             // param：整个方法体
+        System.out.println(field);     // ok
+        if (param > 0) {
+            int local = 2;             // local：到这个 if 块结束
+            System.out.println(local); // ok
+        }
+        // System.out.println(local);  // cannot find symbol
+    }
+
+    void other() {
+        // System.out.println(param);  // cannot find symbol
+        System.out.println(field);     // ok：字段跨方法
+    }
+}
+```
+
+## 可访问性：四个修饰符的边界
+
+访问修饰符规定某个字段、方法或类能不能被访问。这个访问由两个因素决定：
+
+1. `位置`：访问语句写在哪个类、哪个包里
+2. `引用`：拿什么**声明类型**的引用去访问
+
+访问语句一定在某个方法里，方法属于某个类，这就决定了位置；访问要经过引用，这就决定了第二个因素。
+
+---
+
+`A` 的成员能被谁访问：
+
+| 修饰符 | 本类 | 同包 | 不同包子类 | 不同包非子类 |
+|---|---|---|---|---|
+| private | ✔ | ✘ | ✘ | ✘ |
+| default | ✔ | ✔ | ✘ | ✘ |
+| protected | ✔ | ✔ | ✔\* | ✘ |
+| public | ✔ | ✔ | ✔ | ✔ |
+
+\* 只能用 `this` 或子类类型的引用访问，不能用父类类型的引用，见下面的 `this.c`。
+
+```java
+package p1;
+public class A {
+    private   int a;
+              int b;            // default
+    protected int c;
+    public    int d;
+}
+```
+
+```java
+package p2;
+import p1.A;
+public class B extends A {
+    void f(A x, B y) {
+        // x.a = 1;   private
+        // x.b = 1;   不同包，default 不可用
+        // x.c = 1;   protected，但限定类型是 A 不是子类
+        x.d = 1;      // ok
+        this.c = 1;   // ok：this 的类型是 B
+        y.c = 2;      // ok：y 的类型是 B
+    }
+}
+```
+
+### 判断流程：位置 + 引用
+
+两步走，顺序不能反：
+
+1. **先看位置**：访问语句所在的类，相对声明类 `A` 是哪种关系 —— 本类 / 同包 / 不同包子类 / 不同包非子类。
+2. **再看引用**：只有 `protected` 需要看，看 `引用.成员` 里那个引用的**声明类型**是不是子类。
+
+private / default / public 只看位置，引用这一关根本不参与。
+
+拿上面的 `B.f` 走一遍，`A` 在 p1，`B` 在 p2：
+
+| 代码 | 位置关 | 引用关 | 结果 |
+|---|---|---|---|
+| `x.c = 1` | 不是本类、不同包，但 B 是子类 → 过 | `x` 声明的类型是 `A`，不是子类 → ✘ | 报错 |
+| `this.c = 1` | 同上 → 过 | `this` 的类型是 `B` → ✔ | ok |
+| `y.c = 2` | 同上 → 过 | `y` 声明的类型是 `B` → ✔ | ok |
+| `x.b = 1` | 不同包 → ✘（default 没有引用关） | — | 报错 |
+| `x.a = 1` | 不在 `A` 本类内 → ✘（private 没有引用关） | — | 报错 |
+| `x.d = 1` | 位置不限 → 直接过 | — | ok |
+
+所以 `x.c` 和 `this.c` 的关键差别不在「哪个对象」，而在**你用什么声明类型的变量去写它**：`A x = new B()` 里，实际对象是 `B` 也没用。
+
+### 类本身只有两种修饰
+
+* 顶层类：`public` 或什么都不写（包私有），没有 `private` / `protected`。
+* 嵌套类：四个修饰符都可以。
+
+### 写代码时的三条
+
+1. 局部变量只活在自己那个 `{}` 里，要跨块就把它提到共同的上一层块。
+2. 字段和方法在整个类体内随便用，只有跨类才需要对象。
+3. 跨类访问先问两句：同包吗？是子类吗？再查上表。
+
+## 怎么一眼判断
+
+看报错：`cannot find symbol` 是作用域；`has private access` / `has protected access` / `is not public` 是可访问性。
+
+一句话：**作用域决定名字指向谁，可访问性决定能不能碰它**，两者都在编译期，与运行时对象无关。
 
 # 静态变量
 
