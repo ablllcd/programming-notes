@@ -1,2 +1,3 @@
 *.class
 job-apply
+.playwright-mcp

@@ -479,7 +479,7 @@ JAVA使用OOB编程，虽然OOB相较于函数式编程有很大进步，但是�
 
 **AOP思想的技术实现**
 
-有一个设计模式的思想和AOP高度重合，那就是代理技术（具体见java/javaFunc.md）。而java中实现的动态代理类就可以用来实现AOP思想，但是动态代理用起来非常麻烦，所以spring就自己实现了srping AOP框架来封装了动态代理类，从而方便地实现了AOP思想。
+有一个设计模式的思想和AOP高度重合，那就是代理技术（具体见 [javaBasic.md 的代理一节](basic/javaBasic.md#代理)）。而java中实现的动态代理类就可以用来实现AOP思想，但是动态代理用起来非常麻烦，所以spring就自己实现了srping AOP框架来封装了动态代理类，从而方便地实现了AOP思想。
 
 ### Quick Start
 
