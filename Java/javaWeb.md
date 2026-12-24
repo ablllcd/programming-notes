@@ -7,13 +7,71 @@ web服务器可以：
 2. 部署web项目，使其能够通过浏览器访问
 
 ## Tomcat服务器
-服务器和部署的程序交互需要接口，而Tomcat支持的是Servlet规范，可以运行Servlet程序，因此也被成为Servlet容器。
+Tomcat 内置了 HTTP 连接器（Connector），负责处理原始的 HTTP 请求和响应；同时它本身是 Servlet 容器，负责按照 Servlet 规范运行程序。Tomcat 会把 HTTP 请求封装成 `ServletRequest` / `HttpServletRequest` 等对象，调用业务代码实现的 Servlet，再把 `ServletResponse` 的结果写成 HTTP 响应。Servlet 不是网络协议，而是 Java 侧的规范/接口约定。
 
 工作流程如下：
 1. Client发送http请求给服务器（tomcat）
-2. 如果是静态资源，服务器之间返回页面
-3. 如果是动态资源，查看Web.xml中注册的servlet
-4. 调用对应的servlet实现类（因为tomcat也是知道servlet接口的，并且提供了servlet依赖，所以它知道如何处理servlet类。servlet相当于服务器和java遵循的规则）
+2. Connector 解析 HTTP 请求，得到请求方法、路径、请求头等
+3. 按「域名 → 应用 → 应用内路径」定位目标：Host（域名）→ Context（Web 应用）→ 本应用内的 Servlet 映射
+4. 请求会先经过 Filter 链，再交给目标资源：静态资源默认由 DefaultServlet 返回，JSP 由 JspServlet 处理，动态资源则是 url-pattern 匹配到的 Servlet 实现类（Tomcat 知道 Servlet 接口，能按规范调用它，Servlet 相当于服务器和 Java 业务代码共同遵循的规则）
+5. Tomcat 把 Servlet 写的响应内容封装成 HTTP 响应返回给客户端
+
+### 核心结构：Host、Context 与 Servlet 映射
+
+```
+Server（一个 Tomcat 实例）
+└─ Service
+   ├─ Connector（端口，如 8080）
+   └─ Engine
+      └─ Host（虚拟主机，按域名区分）
+         └─ Context（一个 Web 应用，按上下文路径区分）
+            ├─ Filter 链
+            └─ Servlet（按应用内的 url-pattern 匹配）
+```
+
+一个请求要经过多层定位，而不是只靠 url-pattern。以 `http://localhost:8080/shop/items` 为例：
+
+- `8080`：Connector（端口）
+- `localhost`：Host（从 Host 请求头取，按域名选择虚拟主机）
+- `/shop`：Context（应用的上下文路径）
+- `/items`：本应用内的 Servlet url-pattern
+
+各层作用：
+
+- **Host：虚拟主机**。同一个 Tomcat、同一个端口可以服务多个域名（如 `www.a.com`、`www.b.com`），DNS 都解析到同一台机器，Tomcat 根据请求头里的 Host 选择对应配置；本地开发默认就是 `localhost`。
+- **Context：一个 Web 应用**，也是多应用隔离的单位。每个应用都有独立的上下文路径、`web.xml`、类加载器、`ServletContext` 和 Session。
+- **Servlet 映射**：只在所属 Context 内生效。
+
+因此 `url-pattern` 不能单独完成全局路由：它属于某个应用的配置，不同应用可以使用相同的 `url-pattern` 而不冲突：
+
+```
+App A（Context: /shop）:  /items → ShopItemServlet
+App B（Context: /admin）: /items → AdminItemServlet
+
+/shop/items  → ShopItemServlet
+/admin/items → AdminItemServlet
+```
+
+同一应用内的映射有优先级：精确匹配 > 最长路径前缀 > 扩展名匹配 > 默认 `/`。
+
+上下文路径的来源：
+- `shop.war` 放到 webapps 下，默认 Context 为 `/shop`
+- `ROOT.war` 的 Context 为 `/`
+- IDEA 部署配置里的 Application context
+- Spring Boot 的 `server.servlet.context-path`
+
+### Filter（过滤器）
+
+Filter 不负责路由，不会选择目标 Servlet，它是应用内部的一条拦截链：请求先经过 Filter，再进入匹配到的 Servlet，响应按相反顺序返回。
+
+```
+请求 → Filter1 → Filter2 → 目标 Servlet → 响应原路返回
+```
+
+- 作用：统一做编码、鉴权、日志、CORS、请求/响应包装等横切逻辑
+- 属于应用自己的代码，通过 web.xml 或 @WebFilter 注册，可以配置 URL 模式、顺序以及作用范围
+- 最终交给哪个 Servlet 仍由 Servlet 映射决定；Filter 的 URL 配置只是规定哪些请求要经过它
+- Tomcat 容器层有类似机制的 Valve；Filter 则是 Servlet 规范里应用层的组件
 
 ### TomCat下载、配置、启动
 
@@ -41,6 +99,9 @@ web服务器可以：
 ### 注意
 springboot中的起步依赖也包含了tomcat，但那个相当于又下载了一个`内嵌tomcat`，与这个单独下载的不是同一个程序。
 
+- Spring MVC 场景下，Tomcat 通常只把 `/` 映射给 `DispatcherServlet`；Controller 上的 `@RequestMapping` 是 Spring 自己匹配的，不是 Tomcat 的 url-pattern。
+- 内嵌 Tomcat 时通常没有 web.xml，上下文路径通过 `server.servlet.context-path` 配置。
+
 **IDEA 配置 Tomcat**
 
 见/Editor/idea.md里的笔记
@@ -48,7 +109,11 @@ springboot中的起步依赖也包含了tomcat，但那个相当于又下载了�
 
 # Servlet
 
-Servlet是在服务器端运行的java程序，功能有点类似javascript，是用来构建动态页面的。
+## Sevlet体系结构
+
+Servlet是程序员和服务端之间的约定，程序员根据这个接口构建实现类，服务端根据这个接口使用实现类。但Servlet是很泛型的一个接口，为了方便使用，还有protocal specific的Servlet子接口，例如常见的HttpSevlet。
+
+HttpSevlet继承Sevlet，所以服务器端不需要了解HttpSevlet是什么，它依旧是调用service方法就行。而HttpSevlet是实现了Sevlet接口，添加一些http常用的功能，从而构建成了一个抽象类，从而方便程序员实现Sevlet。而它放到了Sevlet-api依赖中，成为了一种规范，所以我们可以直接使用。
 
 
 ## quick start
@@ -154,11 +219,7 @@ public void destroy() {
 }
 ```
 
-## Sevlet体系结构
 
-Servlet是程序员和服务端之间的约定，程序员根据这个接口构建实现类，服务端根据这个接口使用实现类。但Servlet是很泛型的一个接口，为了方便使用，还有protocal specific的Servlet子接口，例如常见的HttpSevlet。
-
-HttpSevlet继承Sevlet，所以服务器端不需要了解HttpSevlet是什么，它依旧是调用service方法就行。而HttpSevlet是实现了Sevlet接口，添加一些http常用的功能，从而构建成了一个抽象类，从而方便程序员实现Sevlet。而它放到了Sevlet-api依赖中，成为了一种规范，所以我们可以直接使用。
 
 ## Request请求
 
@@ -243,6 +304,8 @@ public void service(ServletRequest servletRequest, ServletResponse servletRespon
 
 前边的Requset.setAttribute可以保证在一个request请求中的不同servlet共享信息；而ServletContext则是允许在整个项目运行过程中共享信息。（也就是tomcat不重启部署的项目，信息就一直存在）
 
+注意：每个 Web 应用（Context）都有自己独立的 ServletContext，不同应用之间不共享；Session 默认也按 Context 隔离。
+
 demo1
 ```java
 @Override
@@ -271,7 +334,7 @@ public void service(ServletRequest servletRequest, ServletResponse servletRespon
 
 ## 注解替代web.xml
 
-web.xml主要功能就是映射url到servlet，在servlet3.0之后，这个工作可以有@WebServlet注解实现：
+web.xml 用于配置应用的 Servlet、Filter、Listener，以及 URL 映射、欢迎页、错误页、Session 等；其中最常用的是把 URL 映射到 Servlet。Servlet 3.0 之后，可以用 @WebServlet 注解替代映射配置：
 
 ```
 // 映射url到当前servlet
@@ -295,6 +358,190 @@ public class HelloServlet implements Servlet {
 ```
 @WebServlet("*.test")
 ```
+
+# 跨域问题
+
+## 同源策略与 CORS
+
+### 它要解决什么问题
+
+浏览器里可能同时开着多个网站的页面，而且浏览器会自动为某个网站带上它的 Cookie（登录态）。
+
+假设你登录了 bank.com，又用同一个浏览器打开了恶意网站 evil.com。如果没有任何限制，evil.com 的脚本就可能借你浏览器里的登录态去读取 bank.com 接口的响应、访问 bank.com 的 iframe 页面内容，或者读取它存在浏览器里的数据。
+
+因此同源策略由浏览器执行：给每个「源」划定隔离边界，一个源的脚本不能读取另一个源的数据，也不能控制另一个源的页面。
+
+关键点：同源策略限制的是「读/访问」，不是「发请求」。
+
+```html
+<!-- 这些请求都可以跨源发出去 -->
+<img src="https://bank.com/xxx">
+<form action="https://bank.com/xxx" method="post">
+```
+
+请求能发给目标服务器，服务器也会处理它，但 evil.com 的 JS 读不到跨源响应。因此同源策略防的是跨源数据泄露，**不防 CSRF（跨站请求伪造）**：请求本身可能已经产生副作用，这是另一类问题。
+
+### 源（origin）
+
+- **源（origin）= 协议 + 主机 + 端口**，三者完全一致才算同源
+  - `https://example.com` 和 `http://example.com` 不同源（协议不同）
+  - `https://example.com` 和 `https://example.com:8080` 不同源（端口不同）
+  - `https://a.example.com` 和 `https://b.example.com` 不同源（主机不同）
+- CORS、DOM 访问、`localStorage` 等按「源」判断
+
+### 同源策略限制什么
+
+1. **跨源响应读取**：`fetch` / XHR 向另一个源发请求时，响应默认不能交给 JS，除非目标服务器通过 CORS 明确允许。
+2. **跨源 DOM 访问**：页面可以嵌入另一个源的 iframe，但拿不到它内部的 DOM；跨源窗口之间的通信要用 `postMessage` 这类受控方式。
+3. **源专属存储**：`localStorage`、`sessionStorage`、`IndexedDB` 等按 origin 隔离，一个源的脚本读不到另一个源存的数据。
+
+Cookie 不按同源策略的 origin 隔离，它有自己的规则，属于另一套体系，详见后面的「Cookie 与跨站」和 Cookie 章节。
+
+同源策略限制什么、CORS 能放宽什么的对照：
+
+| 行为 | 是否受同源策略限制 | CORS 能放宽吗 |
+| --- | --- | --- |
+| `fetch` / XHR 读取跨源响应 | 是，默认拿不到响应内容 | 能，服务器返回 CORS 允许头后浏览器才交给 JS |
+| 访问跨源 iframe / window 的 DOM | 是 | 不能，跨源通信要用 `postMessage` |
+| `localStorage` / `sessionStorage` / `IndexedDB` | 是，按 origin 隔离 | 不能 |
+
+总结：同源策略是浏览器按 origin 划出的安全边界，覆盖响应、DOM、存储等；CORS 只是目标服务器对“跨源响应读取”这一项开出的受控例外。CORS 不会放宽 DOM 访问和 `localStorage`，也不会绕过服务端的鉴权和 CSRF 防护。
+
+### CORS
+
+CORS（跨域资源共享）是同源策略的受控例外：服务器主动声明允许哪些源读取它的响应，具体的检查由浏览器执行。
+
+- 浏览器发跨源 `fetch` / XHR 请求时会带上 `Origin` 请求头，表明请求来自哪个源。
+- 服务器用 `Access-Control-Allow-Origin` 等响应头声明允许的源。
+- **简单请求**（如 GET/POST/HEAD 且只带简单请求头）会直接发出去；浏览器收到响应后，再按 CORS 响应头决定要不要把响应交给 JS。没有授权时，JS 读不到响应，但请求本身已经到达服务器。
+- **复杂请求**（非简单方法、自定义请求头、特定 Content-Type 等）会先发一个 `OPTIONS` 预检请求，预检通过后才发真正的请求。
+- `<img>`、`<script>`、表单提交这类跨源加载不经过 CORS 检查，但也读不到响应内容。
+
+如果跨源请求要携带 Cookie：
+
+- 客户端必须显式开启凭证：`fetch` 用 `credentials: 'include'`，XHR 用 `withCredentials = true`；跨源请求默认不带 Cookie。
+- 服务器要返回具体的 `Access-Control-Allow-Origin`（不能是 `*`），并返回 `Access-Control-Allow-Credentials: true`，浏览器才允许 JS 读取响应。
+- 这些 CORS 响应头本身只影响「响应能不能被 JS 读」，不会决定浏览器在真实请求里带不带 Cookie；但非简单跨源请求会先预检，预检不通过时真实请求根本不会发出。Cookie 本身的规则见后面的「Cookie 与跨站」小节。
+
+CORS 不是 CSRF 防御：简单请求可能已经被发出并产生副作用。防止被诱导发起的状态变更，要靠 `SameSite`、CSRF Token、`Origin`/`Referer` 校验以及服务端鉴权。
+
+#### CORS 由谁配置、由谁执行
+
+- **服务器**：配置 CORS 规则并返回相应的响应头，声明允许哪些源、哪些方法、哪些请求头；带凭证时还要返回 `Access-Control-Allow-Credentials: true`，并对预检请求 `OPTIONS` 正确响应。
+- **浏览器**：自动在跨源请求中带上 `Origin`，收到响应后按 CORS 响应头判断能不能把响应交给 JS；真正执行检查的是浏览器。
+- **前端**：正常发起请求；跨源请求要携带 Cookie 时需要显式设置 `credentials: 'include'`（XHR 用 `withCredentials = true`）。前端自己无法绕过 CORS。
+
+例如前端在 `https://app.example.com`，后端可以这样配置：
+
+```http
+Access-Control-Allow-Origin: https://app.example.com
+Access-Control-Allow-Methods: GET, POST
+Access-Control-Allow-Headers: Content-Type
+Access-Control-Allow-Credentials: true
+```
+
+这里说的“可信任的前端”，准确说是**允许的源（origin）**：
+
+- 按「协议 + 主机 + 端口」匹配，不是按页面 URL 或用户匹配
+- 一般配置白名单，只允许自己的前端域名读取
+- 可以用 `*` 允许任意源，但带凭证时不能用 `*`
+- 带凭证本身不会触发预检；带凭证的请求如果属于非简单请求，同样要先通过预检
+- 预检响应同样要允许该源，不能对带凭证的请求使用 `*`
+- 在 Spring Boot 中可以用 `@CrossOrigin`、全局 CORS 配置或 `CorsFilter`；也可以在 Nginx 或网关层配置
+
+注意：CORS 不是服务器端的鉴权。它只约束“浏览器里的其他源 JS 能否读取响应”，用 `curl`、Postman 或原生客户端直接请求不受 CORS 限制。服务器自己的登录校验、权限控制和 CSRF 防护仍然要做。
+
+## Cookie 与跨站
+
+Cookie 有自己的作用域和发送规则，不属于同源策略。直观理解：**CORS 和同源策略按「源」判断，Cookie 跨站相关规则按「站」判断。**
+
+一个例子：页面在 `https://app.example.com/page`，要请求 `https://api.example.com/data`。
+
+- 页面源 = `https://app.example.com`，目标源 = `https://api.example.com`（源 = 协议 + 主机 + 端口）→ 源不同，跨源，要过 CORS。
+- 两者的站都是 `https://example.com`，平时简写为 `example.com`（站 = 协议 + 可注册域名，不看端口）→ 同站，`SameSite` 通常不会拦 Cookie。
+- 但同站不等于 Cookie 一定能共享：`app.example.com` 的 host-only Cookie 不会发给 `api.example.com`，设置 `Domain=example.com` 才能共享。
+
+### Cookie 的作用域与发送规则
+
+Cookie 不按 origin 隔离，而是有自己的域名/路径规则，可以在不同源之间共享（例如 `api.example.com` 可以共享父域 `example.com` 的 Cookie）。浏览器每次发请求时，根据目标 URL 和请求上下文决定带不带某个 Cookie：
+
+- `Domain`：不写时是 host-only Cookie，只发给当前主机名；写了 `Domain=example.com`，则 `example.com` 及其子域名的请求都可以带上该 Cookie（还要满足其他属性）。`Domain` 必须是当前请求域名的父域名或自身，不能是公共后缀。
+- `Path`：控制匹配的路径；不写时按默认路径规则。
+- `Secure`：只在 HTTPS 下发送。
+- `SameSite`：控制跨站请求是否携带。取值为 `Strict`、`Lax`、`None`；`None` 需要同时设 `Secure`；未指定时多数现代浏览器按 `Lax` 处理。
+- `HttpOnly`：禁止 JS 通过 `document.cookie` 读取，但浏览器发送时不受影响。
+- Cookie 不区分端口，协议只通过 `Secure` 约束，所以它不是「同源」的概念。
+- 跨源请求的 `credentials` 设置决定浏览器是否附带 Cookie；跨站场景下还要满足 `SameSite` 的要求。
+
+服务器的 `Set-Cookie` 也只能给自己设置 Cookie：
+
+- 响应只能设置当前请求主机名或它的父域名的 Cookie，不能设置无关域名的 Cookie。例如 `api.example.com` 可以设置 `Domain=example.com`，但 `api.com` 不能设置 `Domain=bank.com`，原因是域名不匹配，而不是「不同源」。
+- `Domain`、`Path` 都是可选的，不是必须的；不写 `Domain` 就是只属于当前主机名的 host-only Cookie。
+- 跨站嵌入的响应仍可能设置它自己的 Cookie，但浏览器可能限制第三方 Cookie，这属于另一层规则。
+
+### 跨源请求中的 Cookie
+
+页面 `https://app.example.com/page` 用 `fetch` 发送 JSON POST 请求到 `https://api.example.com/data`，并设置 `credentials: 'include'`：
+
+1. 页面源是 `https://app.example.com`，目标源是 `https://api.example.com`，两者源不同，跨源，要走 CORS。
+2. 两者的站都是 `example.com`，同站，所以 `SameSite` 不拦 Cookie。
+3. JSON 请求属于非简单请求，浏览器先发不带 Cookie 的 `OPTIONS` 预检。
+4. 预检通过后，浏览器带上与 `api.example.com` 匹配的 Cookie，发出真实请求。
+5. 服务器返回具体源 `Access-Control-Allow-Origin: https://app.example.com` 和 `Access-Control-Allow-Credentials: true` 后，JS 才能读响应。
+
+跨站示例：页面 `https://app.example.com/page` 用 `fetch` 发送 JSON POST 请求到 `https://api.other.com/data`，并设置 `credentials: 'include'`：
+
+1. 页面源是 `https://app.example.com`，目标源是 `https://api.other.com`，跨源；页面站是 `example.com`，目标站是 `other.com`，跨站。
+2. 跨站时 `SameSite` 会参与判断：目标域上 `SameSite=Lax`/`Strict` 的 Cookie 不会随这个 `fetch` 发送；要带 Cookie，需要该 Cookie 是 `SameSite=None; Secure`。
+3. 即使设置了 `SameSite=None; Secure`，如果浏览器按第三方 Cookie 策略拦截，Cookie 仍然不会带。
+4. JSON 请求属于非简单请求，浏览器先发不带 Cookie 的 `OPTIONS` 预检。
+5. 预检通过后，浏览器带上与 `api.other.com` 匹配且允许发送的 Cookie，发出真实请求。
+6. 服务器返回具体源 `Access-Control-Allow-Origin: https://app.example.com` 和 `Access-Control-Allow-Credentials: true` 后，JS 才能读响应。
+
+#### 用 Nginx 解决前后端分离的跨源/跨站问题
+
+在同一个 Nginx `server` 块里，把前端页面和接口都代理到 `https://app.example.com` 下：
+
+```nginx
+location / {
+    root /usr/share/nginx/html;
+    try_files $uri $uri/ /index.html;
+}
+
+location /api/ {
+    proxy_pass http://127.0.0.1:8080;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+}
+```
+
+前端请求 `/api/...`，而不是直接请求 `https://api.example.com/...`。这样浏览器看到的页面和接口都是 `https://app.example.com`：同源、同站，不用 CORS，不会触发 `OPTIONS` 预检，Cookie 也按 `app.example.com` 正常携带。后端返回的 Cookie 不要写死后端域名，通常不设 `Domain`，并保证 `Path` 能匹配前端的请求路径。
+
+如果前端和接口仍用不同域名，Nginx 只能帮忙返回 CORS 响应头和处理 `OPTIONS`；带 Cookie 还需要前端 `credentials: 'include'`、`Access-Control-Allow-Origin` 写具体源、`Access-Control-Allow-Credentials: true`。跨站时 Cookie 还要设 `SameSite=None; Secure`，并且绕过不了浏览器的第三方 Cookie 限制，所以最好还是反代成同源。
+
+## 跨站请求伪造（CSRF）
+
+你已登录 `https://bank.com`，浏览器里保存着 `bank.com` 的 Cookie。这时打开恶意网页 `https://evil.com`，它自动提交一个表单：
+
+```html
+<form action="https://bank.com/transfer" method="post" id="f">
+  <input name="to" value="attacker">
+  <input name="money" value="1000">
+</form>
+<script>document.getElementById("f").submit();</script>
+```
+
+浏览器提交表单时，会自动带上 `bank.com` 的 Cookie（假设该 Cookie 允许跨站携带，比如设置了 `SameSite=None; Secure`），服务器看到是已登录用户，就执行了转账。攻击者并没有读到 Cookie，只是借浏览器会自动带 Cookie 这一点，替你发出了请求，这就是 CSRF。
+
+**CORS 挡不住它**：CORS 只限制 `evil.com` 的 JS 能不能**读取** `bank.com` 的响应；表单提交、`<img>` 这类跨站请求不经过 CORS 检查，请求和 Cookie 照发。CORS 管的是“响应能不能读”，不是“请求会不会发”或“Cookie 会不会被利用”。
+
+防护手段：
+
+- Cookie 设置 `SameSite=Lax` 或 `Strict`，让跨站请求默认不携带 Cookie；确实需要跨站时才用 `SameSite=None; Secure`。
+- 使用 CSRF Token，服务端校验请求里的随机令牌。
+- 校验 `Origin` / `Referer`。
+- 修改数据的接口不要用 GET，关键操作加二次验证。
+
 # 会话技术
 
 在 Web 开发中，“会话（Session）”是指用户与服务器之间的一次交互过程。（是一个概念，不是特定的操作）
@@ -308,114 +555,18 @@ public class HelloServlet implements Servlet {
 * 一次会话：浏览器第一次给服务器资源发送请求,会话建立,直到有一方断开为止。断开可能通过：会话过期，浏览器关闭，用户主动登出账号等
 * 注意：Session一词多义，既指会话概念，也指特定的技术
 
-## 浏览器的同源策略
-
-同源策略是浏览器的一个安全规则：限制一个"源"（网页）的脚本，只能访问/修改同一个"源"的资源。
-
-通俗来看，就是在网页A.com中，如果发送网络请求来访问A自己就没有约束；如果发送网络请求来访问B.com，就会受到限制。这里是比较请求的`发起者`和`目的地址`的源是否相同。从而有`同源`和`跨域`的概念。
-
-### 什么是"源"
-
-源 = 协议 + 域名 + 端口，三者完全一致才算同源。
-
-### 同源策略的限制
-
-```
-同源策略（浏览器安全基石）
-    ├── 限制网络请求（Ajax/Fetch）
-    │   └── 解决方式：CORS
-    ├── 限制存储访问（Cookie/LocalStorage）
-    │   └── Cookie 特殊规则：
-    │       ├── Domain 匹配基于"源地址"（我们刚讨论的）
-    │       ├── 默认同源才携带
-    │       └── 跨域需 credentials: 'include' + CORS 配合
-    └── 限制 DOM 访问
-        └── 解决方式：postMessage（用于 iframe 通信）
-```
-
-也就是限制了三类资源的访问：网络请求、存储访问、DOM访问。
-
-### Cookie的Domain
-
-Cookie的Domain是指cookie的作用域，浏览器在发送请求时会根据请求的目的地址和cookie的domain来决定是否携带cookie。
-
-通俗来说，cookie的domain是指cookie的归属网站，在访问该归属网站的资源时，浏览器会尝试携带该cookie；而访问其他网站的资源时，浏览器不会携带该cookie。
-
-#### Cookie的Domain匹配规则
-
-总体来说，cookie的domain匹配规则是：请求的目的地址的域名必须以cookie的domain结尾（尾部匹配）
-
-示例：
-* Cookie Domain=example.com → 匹配 www.example.com ✅
-* Cookie Domain=example.com → 匹配 api.example.com ✅
-* Cookie Domain=example.com → 匹配 example.com ✅
-* Cookie Domain=example.com → 匹配 www.example.org ❌
-
-补充：
-
-* 这里的匹配规则是判断`是否携带cookie`，而不是判断`是否读写cookie`的规则。
-* Domain不能是公共后缀，例如.com、.org、.net、.edu、.gov等。
-
-
-### 是否携带cookie
-
-根据请求的`目的地址`，去浏览器查找`domain`匹配的cookie，它们是准备被携带的；但实际是否携带cookie，还要看额外的约束：
-
-1. 是否同源：如果当前页面的URL和请求的目的地址是同源的，则浏览器会携带Doamin,Path匹配的cookie。（也就是协议，域名，端口都相同）
-2. 是否跨域：如果当前页面的URL和请求的目的地址是跨域的，则浏览器默认不会携带cookie。除非同时满足：
-   * 请求中设置了`credentials: 'include'` （这会要求浏览器携带cookie）
-   * Cookie的SameSite属性是`None`（cookie允许跨域携带）
-   * 服务器响应中设置了`Access-Control-Allow-Credentials: true`，并且
-   * 服务器响应中设置了`Access-Control-Allow-Origin`为请求的源地址（不能是通配符*）
-
-### 服务器（目的地址）是否接收cookie
-
-上述的规则是浏览器是否携带cookie，而服务器是否接收cookie，还要看服务器的设置：
-1. 服务器响应中设置了`Access-Control-Allow-Credentials: true`，并且
-2. 服务器响应中设置了`Access-Control-Allow-Origin`为请求的源地址（不能是通配符*）
-
-### 服务器(目的地址)set-cookie的限制
-
-set-cookie就是服务器告诉浏览器设置cookie的指令，其严格要求只能将domain设置为自己的，不能设置为其它域名；例如api.com的响应中设置set-cookie:Domain=bank.com，浏览器会拒绝这个请求，因为api.com和bank.com不属于同源。
-
-所以添加/修改cookie的规则简单而严格，不存在`跨域`的特殊处理。
-
-以下是set-cookie的规则：
-1. Set-Cookie头必须包含Domain属性，且该属性的值必须是当前请求的域名或其父域名。
-2. Set-Cookie头必须包含Path属性，且该属性的值必须是当前请求的路径或其子路径。
-3. Set-Cookie头可以包含Secure属性，表示该cookie只能通过HTTPS协议传输。
-4. Set-Cookie头可以包含HttpOnly属性，表示该cookie不能通过JavaScript访问。
-5. Set-Cookie头可以包含SameSite属性，表示该cookie的跨站请求策略，可以是Strict、Lax或None。
-
-### 安全与便捷的权衡
-
-总体来说，携带cookie时可以跨域，但设置cookie时不能跨域。从安全角度来说，应该全部要求同源，但是为了便捷性，浏览器允许跨域携带cookie，但要求服务器和客户端都进行设置，增加了使用成本。
-
-便捷场景：
-    
-    1. 前后端分离部署： 前端服务器在web.com，后端服务器在api.com，前端请求后端时需要携带api.com的cookie。
-
-安全场景：
-    
-    问题1： 你浏览器本身存储银行网页的cookie，然后你访问了恶意网址A，恶意网址向bank.con发送请求，携带了bank.com的cookie （支持跨域导致的问题）
-
-    解决方法：bank.com的服务器设置了`Access-Control-Allow-Origin: webA.com`，浏览器就会拒绝携带cookie的请求。
-
-    2： 你访问了恶意网址A(webA.com)，恶意网站A尝试篡改你的银行网页的cookie，A访问自己的服务器apiA.com时响应set-cookie来设置你bank.com的cookie.
-
-    解决方法： 情况不成立，set-cookie的规则要求只能设置自己的域名，不能设置bank.com的cookie。
-
-
 ## Cookie
+
+Cookie 在跨源/跨站场景下的规则见前面的「跨域问题」章节。
 
 ### 基本原理
 
 浏览器和服务器通信流程：
 
 1. 浏览器第一次向服务器发送一个普通请求
-2. 服务器发现是第一次访问，在响应体里添加set-cookie字段
+2. 服务器发现是第一次访问，在响应头里添加 Set-Cookie 字段
 3. 浏览器收到响应后，会将该cookie存储
-4. 下次浏览器向服务器发送请求时，会自动添加存储的cookie到请求中的cookie字段
+4. 下次浏览器向服务器发送请求时，会自动把存储的 Cookie 放到请求的 Cookie 头中
 
 模拟代码：
 
@@ -487,6 +638,22 @@ public class CookieDemo2 extends HttpServlet {
       * setPath(String path):设置哪个路径下的请求可以使用该cookie
       * 默认情况下cookie不能共享，因为默认情况下,setPath设置为当前的虚拟目录
       * 例如默认路径为localhost:8080/webappname，那么访问localhost:8080/webappname/hello是可以的；但是localhost:8080/webappname2/是不可以的
+      * Path 匹配规则：请求路径等于 Path，或是以 `Path + "/"` 开头才会携带 Cookie，区分大小写
+      * 示例：
+
+        ```java
+        Cookie cookie = new Cookie("user", "cain");
+        cookie.setPath("/app");
+        resp.addCookie(cookie);
+        ```
+
+        | 请求路径 | 是否携带 Cookie |
+        |---|---|
+        | `/app`、`/app/hello` | 携带 |
+        | `/app2/hello` | 不携带（不是完整路径段前缀） |
+        | `/other/hello` | 不携带 |
+
+      * 注意：Path 和 Domain 是两个独立条件，两者都匹配浏览器才会发送 Cookie；Path 只决定路径范围，不能替代 Domain
 
    2. 不同的tomcat服务器间cookie共享问题?
       * setDomain(String path):设置哪个域名下的请求可以使用该cookie
@@ -508,7 +675,7 @@ public class CookieDemo2 extends HttpServlet {
 ### 补充知识
 
 * 查看浏览器中存储的cookie：在console中输入`document.cookie`
-  
+
 ## Session
 
 ### 基本使用

@@ -180,7 +180,19 @@ OIDC 不是单个文档，是一族规范。**Core** 是主文档，**Discovery*
 
 **如果你自己要当 OP，最小实现就是这 5 个**，且建议用成熟库（Node 的 `oidc-provider`、Go 的 `ory/fosite`、Python 的 `authlib`）——**不要手写 JWT 签名和 JWKS**。
 
-### 3.5 标准 scope 与 claims
+### 3.5 scope 与 claim：请求范围、配置对象和最终数据
+
+scope 这个词在本项目里出现了三种不同层次的东西，先分开看：
+
+| 层次 | 出现在哪 | 长什么样 | 回答的问题 |
+|---|---|---|---|
+| **OIDC 协议的 scope 参数** | `/authorize` 请求、token 响应 | `scope=openid profile email groups` | RP 向 IdP 申请哪几类信息或能力 |
+| **Keycloak 的 Client Scope**（配置对象） | Keycloak 管理界面 / Admin API | 名为 `groups` 的一行配置，内部挂着 mapper | 某个 scope 被请求时，用什么规则生成哪些 claim |
+| **MinIO 配置里的 `scopes`** | MinIO `identity_openid` 配置 | `scopes="openid,profile,email,groups"` | MinIO 发起授权时带上哪些 scope |
+
+三者名字相同、内容相关，但**不是同一个东西**：协议 scope 是请求/响应里的参数；Keycloak Client Scope 是服务端用来处理这个参数的配置；MinIO `scopes` 是客户端决定请求哪些值的配置。
+
+标准 scope 能带出的信息：
 
 | scope | 带出的信息 |
 |---|---|
@@ -198,13 +210,17 @@ scope 与 claim 是**请求与响应**的关系：scope 是 RP 声明"我需要�
 4. mapper 去用户库里读 alice 的组成员关系，写成 claim `groups: ["photos-rw"]`。
 5. MinIO 拿到 token 后按 `claim_name="groups"` 取值，再拿这个值去找同名 policy。
 
-> keycloak中可以配置client有哪些scope，scope里可以配置mapper，mapper里可以配置claim_name。
+> Keycloak 中可以配置 client 有哪些 scope；scope 里可以配置 mapper；mapper 里可以配置 claim_name。
+
+> **scope 不是角色，也不是 MinIO 的权限策略。** 请求 `groups` scope 只表示"允许把组信息放进 token"；alice 属于哪个组由 Keycloak 用户库决定，`photos-rw` 能操作哪些桶由 MinIO 的 policy 决定。
 
 三个容易搞错的地方：
 
 - **scope 决定"哪一类"，不决定"具体值"。** `groups` scope 只表示"允许把组信息放进来"；alice 属于哪些组来自 Keycloak 的用户库，与 scope 无关。
 - **scope 名和 claim 名是两套命名。** 本项目里两者恰好都叫 `groups`，但这是配置出来的巧合：scope 名由 client scope 的名字决定，claim 名由 mapper 的 Token Claim Name 决定，可以完全不同（比如 scope 叫 `minio-groups`，claim 仍叫 `groups`）。
 - **请求了不等于一定给。** IdP 可以只返回部分 claim：管理员没配 mapper、mapper 只往 userinfo 写、客户端没被授予该 scope、用户拒绝同意，都会让字段消失。RP 必须把每个可选 claim 当作"可能缺失"来处理。
+
+> **分隔符别照抄。** OAuth 2.0 / OIDC 协议里的 `scope` 参数用**空格**分隔（URL 中编码为 `%20` 或 `+`）；MinIO 配置项 `scopes` 用**逗号**分隔。4.4 里的 authorize 示例是协议参数，不能写成配置里的逗号形式。
 
 与 scope 无关的必带 claim 是 `iss` / `sub` / `aud` / `exp` / `iat`——它们总会出现在 ID Token 里，scope 只管那些可选的身份字段。
 
@@ -276,7 +292,7 @@ GET https://sso.example.com/authorize
     ?client_id=minio-console
     &response_type=code
     &redirect_uri=https%3A%2F%2Fminio.example.com%2Foauth_callback
-    &scope=openid,profile,email,groups
+    &scope=openid%20profile%20email%20groups
     &state=<随机串>
     &nonce=<随机串>
 ```
@@ -453,6 +469,16 @@ mc admin config set myminio identity_openid \
 mc admin service restart myminio
 ```
 
+这几个字段的含义：
+
+- `config_url`：让 MinIO 自动发现 authorize、token、jwks 等端点。它**不会自动知道**该用哪个 `client_id`，所以下面这项必须单独写。
+- `client_id="minio-console"`：必须与 Keycloak 里 Client 的 **Client ID** 完全一致。它是公开标识，会出现在浏览器跳转 URL 中，不是密钥。
+- `client_secret="<共享密钥>"`：Keycloak 为这个 client 维护的**对称共享密钥**。创建 client 时在 Keycloak 里生成（或写入）一份，MinIO 服务端配置同一个值；RP 在 `/token` 请求里用 `client_id + client_secret` 证明“我是 minio-console”。它**不是非对称密钥里的私钥**，也不进浏览器。
+- `scopes`：MinIO 发起授权时请求哪些 scope。这里是 MinIO 配置语法，用**逗号**分隔；真正发给 IdP 的协议参数用**空格**分隔（见 3.5）。
+- `claim_name="groups"`：MinIO 从 token 的哪个 claim 里读取组名。它必须和 Keycloak mapper 的 Token Claim Name 对上。
+
+> 别混淆两套密钥：`client_secret` 是客户端认证用的对称共享密钥；给 ID/access token 签名的是 Keycloak 自己的**私钥**，RP 用 JWKS 里的**公钥**验签。
+
 控制台外部地址（决定回调地址）用环境变量指定：
 
 ```yaml
@@ -479,6 +505,14 @@ env:
 |---|---|---|
 | IdP | 身份与归属（事实） | alice 是 `photos-rw` 组的成员 |
 | MinIO | 权限语义（策略） | `photos-rw` = 可对 `photos` 桶 Get / Put / Delete |
+
+更具体地说：
+
+- **账户、密码，以及“用户属于哪个组”**存在 Keycloak。`alice → photos-rw` 这条归属关系不在 MinIO 里。
+- **“这个组能做什么”的权限规则**存在 MinIO。`photos-rw` 这个 policy 定义了对哪些桶能做哪些操作。
+- MinIO 不在本地保存一份“alice 属于 photos-rw”的用户-角色表；它在每次 OIDC 登录时从 token 里读取 `groups`，再按组名查找同名 policy。找不到就跳过，所以任一侧改名都会静默失效。
+
+> 补充：本项目用的是 Keycloak 的 **Group**，不是 Keycloak 的 **Role**。即便改用 Role 并通过 mapper 映射成 claim，MinIO 侧仍然需要同名 policy 才能生效。
 
 IdP 不知道 MinIO 有哪些桶、有没有同名策略，它只签发一个组名字符串；MinIO 也不理解"photos"是什么业务，它只做字符串查表——`groups` 里每个值，去找同名 policy，找不到就跳过。
 
