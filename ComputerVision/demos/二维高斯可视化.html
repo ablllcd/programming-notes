@@ -1,0 +1,302 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>二维高斯分布 · 交互演示</title>
+<style>
+  :root { color-scheme: light; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 24px 16px 48px;
+    font-family: -apple-system, "Segoe UI", "Microsoft YaHei", "PingFang SC", sans-serif;
+    background: #f4f6fb; color: #1f2937;
+  }
+  .wrap {
+    display: flex; gap: 24px; flex-wrap: wrap;
+    max-width: 1040px; margin: 0 auto; align-items: flex-start;
+  }
+  .panel {
+    background: #fff; border-radius: 14px; padding: 20px 22px;
+    box-shadow: 0 2px 14px rgba(15, 40, 95, 0.08);
+  }
+  .controls { flex: 1 1 360px; max-width: 440px; }
+  .canvas-wrap { flex: 0 0 auto; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  .sub { margin: 0 0 18px; color: #6b7280; font-size: 13px; }
+  .row { display: grid; grid-template-columns: 112px 1fr 52px; align-items: center; gap: 10px; margin: 12px 0; }
+  .row label { font-size: 14px; }
+  .row output { font-family: ui-monospace, Consolas, monospace; font-size: 13px; text-align: right; }
+  input[type=range] { width: 100%; accent-color: #2f5fd0; }
+  .presets { display: flex; flex-wrap: wrap; gap: 8px; margin: 14px 0 16px; }
+  .presets button {
+    border: 1px solid #c7d2fe; background: #eef2ff; color: #283a85;
+    border-radius: 8px; padding: 6px 10px; font-size: 12.5px; cursor: pointer;
+  }
+  .presets button:hover { background: #dfe7ff; }
+  .chk { display: block; font-size: 13.5px; margin: 8px 0; cursor: pointer; }
+  .info {
+    margin-top: 14px; padding: 12px 14px; border-radius: 10px; background: #f8fafc;
+    font-size: 13px; line-height: 1.9;
+    font-family: ui-monospace, Consolas, "Microsoft YaHei", monospace;
+  }
+  .info b { color: #1d4ed8; font-weight: 600; }
+  canvas { display: block; border-radius: 10px; max-width: 100%; height: auto; }
+  .legend { font-size: 12px; color: #6b7280; margin-top: 8px; line-height: 1.6; }
+  .legend .k1 { color: #b91c1c; } .legend .k2 { color: #047857; }
+  .notes {
+    max-width: 1040px; margin: 22px auto 0; background: #fff; border-radius: 14px;
+    padding: 18px 24px; box-shadow: 0 2px 14px rgba(15, 40, 95, 0.08);
+    font-size: 14px; line-height: 1.85;
+  }
+  .notes h2 { font-size: 15px; margin: 0 0 8px; }
+  .notes ul { margin: 0; padding-left: 20px; }
+  .notes li { margin: 4px 0; }
+  .notes code { background: #f1f5f9; border-radius: 4px; padding: 1px 5px; }
+</style>
+</head>
+<body>
+
+<div class="wrap">
+  <div class="panel controls">
+    <h1>二维高斯分布</h1>
+    <p class="sub">拖动滑块，看"方差"和"协方差"怎样改变这团椭圆云。</p>
+
+    <div class="row">
+      <label>σ<sub>x</sub>（x 方向宽度）</label>
+      <input id="sx" type="range" min="0.4" max="1.5" step="0.05" value="1">
+      <output id="sxv">1.00</output>
+    </div>
+    <div class="row">
+      <label>σ<sub>y</sub>（y 方向宽度）</label>
+      <input id="sy" type="range" min="0.4" max="1.5" step="0.05" value="1">
+      <output id="syv">1.00</output>
+    </div>
+    <div class="row">
+      <label>ρ（相关系数）</label>
+      <input id="rho" type="range" min="-0.98" max="0.98" step="0.01" value="0">
+      <output id="rhov">0.00</output>
+    </div>
+
+    <div class="presets">
+      <button data-sx="1" data-sy="1" data-rho="0">正圆</button>
+      <button data-sx="0.6" data-sy="1.3" data-rho="0">竖椭圆</button>
+      <button data-sx="1.3" data-sy="0.6" data-rho="0">横椭圆</button>
+      <button data-sx="1" data-sy="1" data-rho="0.7">斜 45°（正）</button>
+      <button data-sx="1" data-sy="1" data-rho="-0.7">斜 45°（负）</button>
+      <button data-sx="0.6" data-sy="1.3" data-rho="0.4">任意角度</button>
+      <button data-sx="1" data-sy="1" data-rho="0.97">压成一条线</button>
+    </div>
+
+    <label class="chk"><input type="checkbox" id="showScatter" checked> 显示采样点</label>
+    <label class="chk"><input type="checkbox" id="showAxes" checked> 显示椭圆主轴</label>
+
+    <div class="info" id="info"></div>
+  </div>
+
+  <div class="panel canvas-wrap">
+    <canvas id="cv" width="440" height="440"></canvas>
+    <div class="legend">
+      深色 = 密度高；等高线为 1σ、2σ、3σ 等值线。<br>
+      <span class="k1">红线</span> = 长轴（1σ 长度），<span class="k2">绿线</span> = 短轴。
+    </div>
+  </div>
+</div>
+
+<div class="notes">
+  <h2>可以试着观察</h2>
+  <ul>
+    <li><b>只拖 σ<sub>x</sub> 或 σ<sub>y</sub></b>：形状变宽/变窄，但椭圆保持"正放"（不斜）——这就是方差在控制沿坐标轴的宽度。</li>
+    <li><b>σ<sub>x</sub> = σ<sub>y</sub>、拖 ρ</b>：椭圆从正圆变成一个<b>永远沿 ±45° 倾斜</b>的椭圆，且 |ρ| 越大越扁越长——角度固定、轴长在变，说明协方差本身也在"缩放"。</li>
+    <li><b>σ<sub>x</sub> ≠ σ<sub>y</sub>、再拖 ρ</b>：椭圆倾斜角不再是 45°，角度由"两个方差之差"和"协方差"共同决定。</li>
+    <li><b>ρ = 0</b>：没有倾斜，椭圆正放；若此时 σ<sub>x</sub> ≠ σ<sub>y</sub>，它是扁的而不是圆——"圆"需要方差相等<b>且</b>协方差为 0。</li>
+    <li>协方差数值 = ρ·σ<sub>x</sub>·σ<sub>y</sub>，它描述的是<b>两个对角方向宽度的差异</b>；面板里的"长轴/短轴/倾斜角"是椭圆自身的描述，由方差和协方差一起换算出来。</li>
+  </ul>
+</div>
+
+<script>
+(function () {
+  const cv = document.getElementById('cv');
+  const ctx = cv.getContext('2d');
+  const W = cv.width, H = cv.height;
+  const EXT = 4.5;                  // 可见范围 [-EXT, EXT]
+  const scale = (W / 2) / EXT;      // 每单位多少像素
+  const cx = W / 2, cy = H / 2;
+
+  const sxEl = document.getElementById('sx');
+  const syEl = document.getElementById('sy');
+  const rhoEl = document.getElementById('rho');
+  const sxv = document.getElementById('sxv');
+  const syv = document.getElementById('syv');
+  const rhov = document.getElementById('rhov');
+  const info = document.getElementById('info');
+  const showScatter = document.getElementById('showScatter');
+  const showAxes = document.getElementById('showAxes');
+
+  const imgData = ctx.createImageData(W, H);
+
+  // 固定一批标准正态样本 (Box-Muller)，每次重绘只做线性变换，画面稳定不闪烁
+  const N = 320;
+  const zs = [];
+  function rnd() {  // 简单 LCG，保证每次打开页面点云一致
+    let seed = 123456789;
+    return function () {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+  }
+  const R = rnd();
+  for (let i = 0; i < N; i++) {
+    const u1 = Math.max(R(), 1e-9), u2 = R();
+    const r = Math.sqrt(-2 * Math.log(u1));
+    zs.push([r * Math.cos(2 * Math.PI * u2), r * Math.sin(2 * Math.PI * u2)]);
+  }
+
+  function eigen(vx, vy, c) {
+    const tr = vx + vy;
+    const diff = vx - vy;
+    const root = Math.sqrt(diff * diff + 4 * c * c);
+    const l1 = (tr + root) / 2;   // 较大特征值（长轴长度²）
+    const l2 = (tr - root) / 2;   // 较小特征值
+    let theta;
+    if (Math.abs(c) < 1e-12 && Math.abs(diff) < 1e-12) theta = 0;
+    else theta = 0.5 * Math.atan2(2 * c, diff);
+    return { l1, l2, theta };
+  }
+
+  function draw() {
+    const sx = +sxEl.value, sy = +syEl.value, rho = +rhoEl.value;
+    const vx = sx * sx, vy = sy * sy, c = rho * sx * sy;
+    const det = vx * vy - c * c;
+
+    sxv.textContent = sx.toFixed(2);
+    syv.textContent = sy.toFixed(2);
+    rhov.textContent = rho.toFixed(2);
+
+    // ---- 1. 密度热力图 ----
+    const data = imgData.data;
+    for (let py = 0; py < H; py++) {
+      const y = (cy - py) / scale;
+      for (let px = 0; px < W; px++) {
+        const x = (px - cx) / scale;
+        const q = (vy * x * x - 2 * c * x * y + vx * y * y) / det;
+        const val = Math.exp(-0.5 * q);       // 相对中心密度的比例
+        const t = Math.pow(val, 0.75);
+        const i = (py * W + px) * 4;
+        data[i]     = 255 - 232 * t;
+        data[i + 1] = 252 - 205 * t;
+        data[i + 2] = 246 - 110 * t;
+        data[i + 3] = 255;
+      }
+    }
+    ctx.putImageData(imgData, 0, 0);
+
+    // ---- 2. 坐标轴与网格 ----
+    ctx.save();
+    ctx.strokeStyle = 'rgba(100,116,139,0.35)';
+    ctx.lineWidth = 1;
+    for (let t = -4; t <= 4; t++) {
+      const p = cx + t * scale;
+      ctx.beginPath(); ctx.moveTo(p, 0); ctx.lineTo(p, H); ctx.stroke();
+      const q = cy + t * scale;
+      ctx.beginPath(); ctx.moveTo(0, q); ctx.lineTo(W, q); ctx.stroke();
+    }
+    ctx.strokeStyle = 'rgba(71,85,105,0.75)';
+    ctx.beginPath(); ctx.moveTo(0, cy); ctx.lineTo(W, cy); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(cx, 0); ctx.lineTo(cx, H); ctx.stroke();
+    ctx.fillStyle = 'rgba(71,85,105,0.9)';
+    ctx.font = '12px sans-serif';
+    ctx.fillText('x', W - 14, cy - 6);
+    ctx.fillText('y', cx + 6, 14);
+    ctx.restore();
+
+    // ---- 3. 等高线 (1σ, 2σ, 3σ) ----
+    const { l1, l2, theta } = eigen(vx, vy, c);
+    const a = Math.sqrt(Math.max(l1, 0));
+    const b = Math.sqrt(Math.max(l2, 0));
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(-theta);        // 画布 y 轴向下，数学 y 向上，所以取负
+    ctx.strokeStyle = 'rgba(15,40,95,0.72)';
+    ctx.lineWidth = 1.6;
+    for (const k of [1, 2, 3]) {
+      ctx.beginPath();
+      ctx.ellipse(0, 0, a * k * scale, b * k * scale, 0, 0, 2 * Math.PI);
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    // ---- 4. 主轴 ----
+    if (showAxes.checked && Math.abs(l1 - l2) > 1e-9) {
+      const lenMajor = 3.3 * a * scale;
+      const lenMinor = 3.3 * b * scale;
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.rotate(-theta);          // 在椭圆自身的坐标系里画，保证两轴严格垂直
+      ctx.lineWidth = 1.8;
+      ctx.setLineDash([6, 5]);
+      // 长轴（红）沿局部 x 轴
+      ctx.strokeStyle = '#dc2626';
+      ctx.beginPath();
+      ctx.moveTo(-lenMajor, 0);
+      ctx.lineTo(lenMajor, 0);
+      ctx.stroke();
+      // 短轴（绿）沿局部 y 轴
+      ctx.strokeStyle = '#059669';
+      ctx.beginPath();
+      ctx.moveTo(0, -lenMinor);
+      ctx.lineTo(0, lenMinor);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // ---- 5. 采样点 ----
+    if (showScatter.checked) {
+      // Cholesky: L = [[sx,0],[c/sx, sqrt(vy - c^2/vx)]]
+      const L11 = sx;
+      const L21 = c / sx;
+      const L22 = Math.sqrt(Math.max(vy - c * c / vx, 0));
+      ctx.fillStyle = 'rgba(15,23,42,0.42)';
+      for (const z of zs) {
+        const x = L11 * z[0];
+        const y = L21 * z[0] + L22 * z[1];
+        const px = cx + x * scale, py = cy - y * scale;
+        if (px < 0 || px >= W || py < 0 || py >= H) continue;
+        ctx.beginPath();
+        ctx.arc(px, py, 1.5, 0, 2 * Math.PI);
+        ctx.fill();
+      }
+    }
+
+    // ---- 6. 中心点 ----
+    ctx.fillStyle = '#f59e0b';
+    ctx.beginPath();
+    ctx.arc(cx, cy, 4, 0, 2 * Math.PI);
+    ctx.fill();
+
+    // ---- 7. 信息面板 ----
+    const isCircle = Math.abs(l1 - l2) < 1e-6;
+    const thetaDeg = isCircle ? null : theta * 180 / Math.PI;
+    info.innerHTML =
+      '方差 Var(X) = <b>' + vx.toFixed(2) + '</b>，Var(Y) = <b>' + vy.toFixed(2) + '</b><br>' +
+      '协方差 Cov(X,Y) = <b>' + c.toFixed(2) + '</b>（ρ = ' + rho.toFixed(2) + '）<br>' +
+      '长轴长度(1σ) = <b>' + a.toFixed(2) + '</b>　短轴长度(1σ) = <b>' + b.toFixed(2) + '</b><br>' +
+      '倾斜角 = <b>' + (thetaDeg === null ? '无（圆形）' : thetaDeg.toFixed(1) + '°') + '</b>';
+  }
+
+  [sxEl, syEl, rhoEl].forEach(el => el.addEventListener('input', draw));
+  [showScatter, showAxes].forEach(el => el.addEventListener('change', draw));
+  document.querySelectorAll('.presets button').forEach(btn => {
+    btn.addEventListener('click', () => {
+      sxEl.value = btn.dataset.sx;
+      syEl.value = btn.dataset.sy;
+      rhoEl.value = btn.dataset.rho;
+      draw();
+    });
+  });
+
+  draw();
+})();
+</script>
+</body>
+</html>

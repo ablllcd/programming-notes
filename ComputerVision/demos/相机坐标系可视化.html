@@ -1,0 +1,913 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>相机坐标系 · 交互演示</title>
+<style>
+  :root { color-scheme: light; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 22px 16px 48px;
+    font-family: -apple-system, "Segoe UI", "Microsoft YaHei", "PingFang SC", sans-serif;
+    background: #f4f6fb; color: #1f2937;
+  }
+  .hero { max-width: 1360px; margin: 0 auto 16px; }
+  .hero h1 { margin: 0 0 6px; font-size: 23px; }
+  .hero p { margin: 0; color: #64748b; font-size: 13.5px; line-height: 1.7; }
+
+  .layout {
+    max-width: 1360px; margin: 0 auto;
+    display: grid; grid-template-columns: 310px minmax(0, 1fr) 384px;
+    gap: 16px; align-items: start;
+  }
+  .card {
+    background: #fff; border-radius: 14px; padding: 16px 18px;
+    box-shadow: 0 2px 14px rgba(15, 40, 95, 0.08);
+  }
+  .card h2 { margin: 0 0 10px; font-size: 15.5px; }
+  .hint { margin: 0 0 12px; font-size: 12.5px; color: #64748b; line-height: 1.65; }
+  .hint b { color: #334155; }
+  .group-title {
+    margin: 14px 0 8px; padding-bottom: 5px; border-bottom: 1px dashed #e2e8f0;
+    font-size: 12px; font-weight: 700; color: #475569;
+  }
+  .group-title:first-of-type { margin-top: 0; }
+  .row { display: grid; grid-template-columns: 100px 1fr 58px; gap: 8px; align-items: center; margin: 9px 0; }
+  .row label { font-size: 12.5px; }
+  .row output { font: 12.5px ui-monospace, Consolas, monospace; text-align: right; color: #334155; }
+  input[type=range] { width: 100%; accent-color: #2f5fd0; }
+  .presets { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 2px; }
+  .presets button {
+    border: 1px solid #c7d2fe; background: #eef2ff; color: #283a85;
+    border-radius: 8px; padding: 5px 9px; font-size: 12px; cursor: pointer; font-family: inherit;
+  }
+  .presets button:hover { background: #dfe7ff; }
+  .point-list { display: flex; flex-direction: column; gap: 6px; }
+  .point-btn {
+    display: flex; align-items: center; gap: 8px; width: 100%;
+    background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 9px;
+    padding: 7px 9px; cursor: pointer; font-size: 12.5px; text-align: left; color: #1f2937;
+    font-family: inherit;
+  }
+  .point-btn:hover { background: #f1f5f9; }
+  .point-btn.active { border-color: #2f5fd0; background: #eef4ff; box-shadow: 0 0 0 2px rgba(47, 95, 208, 0.12); }
+  .point-btn .dot { width: 10px; height: 10px; border-radius: 50%; flex: 0 0 auto; }
+  .point-btn .pid { font-weight: 700; width: 13px; }
+  .point-btn .pcoord { margin-left: auto; font-family: ui-monospace, Consolas, monospace; font-size: 11.5px; color: #475569; }
+  .cam-readout {
+    margin-top: 12px; padding: 10px 12px; border-radius: 10px; background: #f8fafc;
+    font: 12px/1.85 ui-monospace, Consolas, "Microsoft YaHei", monospace; color: #334155;
+  }
+  .cam-readout b { color: #1d4ed8; font-weight: 600; }
+
+  .scene-card, .camera-card { min-width: 0; }
+  canvas { display: block; width: 100%; height: auto; border-radius: 10px; background: #f8fafc; touch-action: none; }
+  #imageCanvas { background: #0b1220; max-width: 400px; margin: 0 auto; }
+  .caption { margin-top: 8px; font-size: 12px; color: #64748b; line-height: 1.65; }
+  .caption b { color: #475569; }
+  .vis-list { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; max-width: 400px; margin-left: auto; margin-right: auto; }
+  .vis-chip {
+    display: inline-flex; align-items: center; gap: 5px;
+    padding: 4px 7px; border-radius: 7px; border: 1px solid #e2e8f0;
+    background: #f8fafc; color: #475569; font-size: 11.5px; line-height: 1.4;
+  }
+  .vis-chip .dot { width: 8px; height: 8px; border-radius: 50%; }
+  .vis-chip.ok { color: #166534; background: #f0fdf4; border-color: #bbf7d0; }
+  .vis-chip.out { color: #9a3412; background: #fff7ed; border-color: #fed7aa; }
+  .vis-chip.behind { color: #5b21b6; background: #f5f3ff; border-color: #ddd6fe; }
+  .vis-chip.selected { box-shadow: 0 0 0 2px rgba(47, 95, 208, 0.18); font-weight: 600; }
+
+  .pipeline { max-width: 1360px; margin: 16px auto 0; }
+  .pipeline-flow {
+    display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto minmax(0, 1.15fr);
+    gap: 10px; align-items: stretch;
+  }
+  .flow-card { min-width: 0; border: 1px solid #e2e8f0; border-radius: 12px; padding: 11px 13px; background: #f8fafc; }
+  .flow-label { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; font-size: 12px; color: #64748b; }
+  .flow-label .dot { width: 9px; height: 9px; border-radius: 50%; }
+  .flow-main { font: 600 18px/1.35 ui-monospace, Consolas, monospace; color: #0f172a; word-break: break-word; }
+  .flow-small { margin-top: 5px; font-size: 11.5px; color: #64748b; line-height: 1.6; }
+  .flow-formula {
+    margin-top: 5px; font: 11.5px/1.7 ui-monospace, Consolas, "Microsoft YaHei", monospace;
+    color: #475569; word-break: break-word;
+  }
+  .flow-arrow {
+    min-width: 92px; display: flex; flex-direction: column; align-items: center; justify-content: center;
+    text-align: center; color: #64748b;
+  }
+  .flow-arrow .arrow-text { font-size: 11px; line-height: 1.5; }
+  .flow-arrow .arrow-glyph { font-size: 20px; line-height: 1.2; color: #94a3b8; }
+  .pill { display: inline-block; margin-top: 6px; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; background: #e2e8f0; color: #475569; }
+  .pill.ok { background: #dcfce7; color: #166534; }
+  .pill.out { background: #ffedd5; color: #9a3412; }
+  .pill.behind { background: #ede9fe; color: #5b21b6; }
+
+  .notes { max-width: 1360px; margin: 16px auto 0; }
+  .notes ul { margin: 0; padding-left: 20px; font-size: 13px; line-height: 1.9; color: #374151; }
+  .notes li { margin: 3px 0; }
+  .notes b { color: #1e3a8a; }
+  .notes code { background: #f1f5f9; border-radius: 4px; padding: 1px 5px; font-size: 12px; }
+
+  @media (max-width: 1180px) {
+    .layout { grid-template-columns: 300px minmax(0, 1fr); }
+    .camera-card { grid-column: 1 / -1; }
+  }
+  @media (max-width: 800px) {
+    .layout { grid-template-columns: 1fr; }
+    .camera-card { grid-column: auto; }
+    .pipeline-flow { grid-template-columns: 1fr; }
+    .flow-arrow { flex-direction: row; gap: 6px; padding: 2px 0; }
+    .flow-arrow .arrow-glyph { transform: rotate(90deg); }
+  }
+</style>
+</head>
+<body>
+
+<header class="hero">
+  <h1>相机坐标系 · 交互演示</h1>
+  <p>同一个三维场景，换一个相机（位置、朝向、视场角），就会拍出不同的二维图。拖动“方位角 / 俯仰角 / 远近 / 视场角”，观察：外参把点从世界坐标搬进相机坐标，内参和透视除法再把相机坐标压成像素。</p>
+</header>
+
+<main class="layout">
+  <section class="card">
+    <h2>1 · 相机设置</h2>
+    <p class="hint">相机始终看向原点。移动相机属于改<b>外参</b>；调视场角属于改<b>内参</b>。</p>
+    <div class="group-title">外参：相机在哪、朝哪看</div>
+    <div class="row">
+      <label for="yaw">方位角 yaw</label>
+      <input id="yaw" type="range" min="-180" max="180" step="1" value="0">
+      <output id="yawV">0°</output>
+    </div>
+    <div class="row">
+      <label for="pitch">俯仰角 pitch</label>
+      <input id="pitch" type="range" min="-60" max="60" step="1" value="0">
+      <output id="pitchV">0°</output>
+    </div>
+    <div class="row">
+      <label for="dist">距离 dist</label>
+      <input id="dist" type="range" min="2.5" max="7.5" step="0.1" value="5">
+      <output id="distV">5.0</output>
+    </div>
+    <div class="group-title">内参：视场角 → 焦距</div>
+    <div class="row">
+      <label for="fov">视场角 FOV</label>
+      <input id="fov" type="range" min="25" max="100" step="0.01" value="53.13">
+      <output id="fovV">53.13°</output>
+    </div>
+    <p class="hint" style="margin-top:8px">FOV 越大越“广角”，fx 越小；相机距离不变时，同一物体占画面更小。本页是 400×400 方图，只用一个 FOV，所以 fx = fy 始终成立，二者同比例变化。</p>
+    <div class="presets" id="presets">
+      <button type="button" data-preset="front">正面（默认）</button>
+      <button type="button" data-preset="side">侧面</button>
+      <button type="button" data-preset="top">俯视</button>
+      <button type="button" data-preset="wide">广角</button>
+      <button type="button" data-preset="reset">全部重置</button>
+    </div>
+
+    <div class="group-title">选一个世界点</div>
+    <div id="pointList" class="point-list"></div>
+
+    <div class="cam-readout" id="camReadout"></div>
+  </section>
+
+  <section class="card scene-card">
+    <h2>2 · 3D 场景（从斜上方观察）</h2>
+    <canvas id="sceneCanvas"></canvas>
+    <div class="caption">
+      <span style="color:#c92a2a;font-weight:600">X</span> /
+      <span style="color:#2b8a3e;font-weight:600">Y</span> /
+      <span style="color:#1864ab;font-weight:600">Z</span> 是世界轴（场景中心）；
+      <b>黑色圆点 = 相机位置</b>，它身上的三根短箭头是相机自己的轴：
+      <span style="color:#e03131;font-weight:600">红 x_c</span>、
+      <span style="color:#2f9e44;font-weight:600">绿 y_c</span>、
+      <span style="color:#1971c2;font-weight:600">蓝 z_c</span>；
+      半透明蓝色锥体是相机视锥。
+      在画面里<b>拖动</b>可旋转观察视角，<b>滚轮</b>缩放；点击圆点可选中对应世界点。
+    </div>
+  </section>
+
+  <section class="card camera-card">
+    <h2>3 · 相机看到的图（400 × 400）</h2>
+    <canvas id="imageCanvas"></canvas>
+    <div class="caption" style="text-align:center; max-width:400px; margin-left:auto; margin-right:auto;">
+      青色十字 = 主点 (cx, cy)；<b>u 向右、v 向下</b>。点必须位于相机前方（Z_c &gt; 0）才会出现。
+    </div>
+    <div id="visibilityList" class="vis-list"></div>
+  </section>
+</main>
+
+<section class="card pipeline">
+  <h2>4 · 选中的点，此刻经历了什么</h2>
+  <div class="pipeline-flow">
+    <div class="flow-card">
+      <div class="flow-label"><span class="dot" id="worldDot"></span>世界坐标</div>
+      <div class="flow-main" id="pWorld">A = (1, 0, 0)</div>
+      <div class="flow-small">场景里的位置：高斯中心、物体点都住在这里</div>
+    </div>
+    <div class="flow-arrow">
+      <span class="arrow-text">外参 R, t<br>搬原点 + 转轴</span>
+      <span class="arrow-glyph">→</span>
+    </div>
+    <div class="flow-card">
+      <div class="flow-label">相机坐标（当前相机）</div>
+      <div class="flow-main" id="pCam">(1, 0, 5)</div>
+      <div class="flow-small">X_c 右 · Y_c 下 · Z_c 深度（向前）</div>
+    </div>
+    <div class="flow-arrow">
+      <span class="arrow-text">内参 + 透视<br>÷ Z_c</span>
+      <span class="arrow-glyph">→</span>
+    </div>
+    <div class="flow-card">
+      <div class="flow-label">像素坐标</div>
+      <div class="flow-main" id="pPixel">(280, 200)</div>
+      <div class="flow-formula" id="pFormula">u = 400 × 1 / 5 + 200 = 280<br>v = 400 × 0 / 5 + 200 = 200</div>
+      <div><span class="pill ok" id="pStatus">在画面内</span></div>
+    </div>
+  </div>
+</section>
+
+<section class="card notes">
+  <h2>可以试着这样玩</h2>
+  <ul>
+    <li><b>只转相机（yaw / pitch）</b>：世界坐标不变，相机坐标和像素坐标都变了——相机只是在“重新描述”同一个场景。</li>
+    <li><b>选 A 再选 D</b>：A = (1, 0, 0)，D = (1, 0, 4)，世界 X 都是 1，但 D 离相机更近（深度 1），所以投影到 u = 600，直接跑出画面——这就是“除以 Z_c”造成的近大远小。</li>
+    <li><b>选 E = (0, 0, 6)</b>：默认相机在 z = 5 看向 −z，E 在相机背后，Z_c = −1，无法投影；转动相机，E 会重新进入画面。</li>
+    <li><b>调 FOV</b>：内参变了（fx 变），相机位置没动，但画面里的点位置和视锥一起变宽 / 变窄。</li>
+    <li><b>拉到侧面</b>：同一个点的相机坐标 X_c 可能变成负数，于是它从图像左边或右边离开——就像你绕着物体拍照时，物体会从画面一边移到另一边。</li>
+  </ul>
+</section>
+
+<script>
+(function () {
+  'use strict';
+
+  const IMG_W = 400, IMG_H = 400;
+  const SCENE_W = 560, SCENE_H = 450;
+  const VIEW_FOV = 46;
+  const FOV_DEFAULT = 53.13;
+
+  const defaults = { yaw: 0, pitch: 0, dist: 5, fov: FOV_DEFAULT };
+  const viewDefaults = { yaw: 70, pitch: 22, dist: 12.5 };
+
+  const state = { yaw: 0, pitch: 0, dist: 5, fov: FOV_DEFAULT, selected: 'A' };
+  const viewState = { yaw: 70, pitch: 22, dist: 12.5 };
+
+  const points = [
+    { id: 'A', pos: [1, 0, 0], color: '#f03e3e' },
+    { id: 'B', pos: [0, 1, 0], color: '#2f9e44' },
+    { id: 'C', pos: [0, 0, 3], color: '#1c7ed6' },
+    { id: 'D', pos: [1, 0, 4], color: '#f08c00' },
+    { id: 'E', pos: [0, 0, 6], color: '#7048e8' }
+  ];
+  const pointById = id => points.find(p => p.id === id);
+
+  const $ = id => document.getElementById(id);
+  const sceneEl = $('sceneCanvas');
+  const imageEl = $('imageCanvas');
+
+  function setupCanvas(canvas, W, H) {
+    const dpr = window.devicePixelRatio || 1;
+    canvas.width = Math.round(W * dpr);
+    canvas.height = Math.round(H * dpr);
+    canvas.style.aspectRatio = W + ' / ' + H;
+    return { ctx: canvas.getContext('2d'), dpr: dpr, W: W, H: H };
+  }
+  const sceneCv = setupCanvas(sceneEl, SCENE_W, SCENE_H);
+  const imageCv = setupCanvas(imageEl, IMG_W, IMG_H);
+
+  function begin(ctx, cv) {
+    ctx.setTransform(cv.dpr, 0, 0, cv.dpr, 0, 0);
+    ctx.clearRect(0, 0, cv.W, cv.H);
+  }
+
+  /* ---------- 向量和相机数学 ---------- */
+  const V = {
+    add: (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]],
+    sub: (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]],
+    mul: (a, s) => [a[0] * s, a[1] * s, a[2] * s],
+    dot: (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2],
+    cross: (a, b) => [
+      a[1] * b[2] - a[2] * b[1],
+      a[2] * b[0] - a[0] * b[2],
+      a[0] * b[1] - a[1] * b[0]
+    ],
+    norm: a => {
+      const l = Math.hypot(a[0], a[1], a[2]) || 1;
+      return [a[0] / l, a[1] / l, a[2] / l];
+    }
+  };
+  const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+  const rad = d => d * Math.PI / 180;
+
+  function fmt(n, d) {
+    if (!Number.isFinite(n)) return '—';
+    const p = Math.pow(10, d === undefined ? 2 : d);
+    const r = Math.round(n * p) / p;
+    return String(r);
+  }
+  function fmtVec(v, d) {
+    return '(' + fmt(v[0], d) + ', ' + fmt(v[1], d) + ', ' + fmt(v[2], d) + ')';
+  }
+  function wrapDeg(a) {
+    return ((a + 180) % 360 + 360) % 360 - 180;
+  }
+
+  function orbitPos(target, yawDeg, pitchDeg, dist) {
+    const y = rad(yawDeg), p = rad(pitchDeg);
+    return [
+      target[0] + dist * Math.cos(p) * Math.sin(y),
+      target[1] + dist * Math.sin(p),
+      target[2] + dist * Math.cos(p) * Math.cos(y)
+    ];
+  }
+
+  // 相机约定：x_c 向右、y_c 向下、z_c 向前（深度）。
+  function makeCamera(pos, target, fovDeg, W, H) {
+    const forward = V.norm(V.sub(target, pos));
+    const right = V.norm(V.cross(forward, [0, 1, 0]));
+    const down = V.cross(forward, right);
+    const focal = (H / 2) / Math.tan(rad(fovDeg) / 2);
+    return {
+      pos: pos, target: target, forward: forward, right: right, down: down,
+      focal: focal, cx: W / 2, cy: H / 2, W: W, H: H
+    };
+  }
+
+  function projectPoint(P, cam) {
+    const rel = V.sub(P, cam.pos);
+    const x = V.dot(rel, cam.right);
+    const y = V.dot(rel, cam.down);
+    const z = V.dot(rel, cam.forward);
+    if (z <= 0.02) {
+      return { x: x, y: y, z: z, behind: true, u: NaN, v: NaN, inFrame: false };
+    }
+    const u = cam.focal * x / z + cam.cx;
+    const v = cam.focal * y / z + cam.cy;
+    return {
+      x: x, y: y, z: z, behind: false, u: u, v: v,
+      inFrame: u >= 0 && u <= cam.W && v >= 0 && v <= cam.H
+    };
+  }
+
+  function getMainCamera() {
+    const target = [0, 0, 0];
+    const pos = orbitPos(target, state.yaw, state.pitch, state.dist);
+    return makeCamera(pos, target, state.fov, IMG_W, IMG_H);
+  }
+  function getViewCamera() {
+    const target = [0, 0, 1.8];
+    const pos = orbitPos(target, viewState.yaw, viewState.pitch, viewState.dist);
+    return makeCamera(pos, target, VIEW_FOV, SCENE_W, SCENE_H);
+  }
+
+  /* ---------- 2D 绘制辅助 ---------- */
+  function roundedRect(ctx, x, y, w, h, r) {
+    const rr = Math.min(r, w / 2, h / 2);
+    ctx.beginPath();
+    ctx.moveTo(x + rr, y);
+    ctx.arcTo(x + w, y, x + w, y + h, rr);
+    ctx.arcTo(x + w, y + h, x, y + h, rr);
+    ctx.arcTo(x, y + h, x, y, rr);
+    ctx.arcTo(x, y, x + w, y, rr);
+    ctx.closePath();
+  }
+
+  function labelText(ctx, text, x, y, color, opts) {
+    opts = opts || {};
+    ctx.save();
+    ctx.font = opts.font || '12px "Microsoft YaHei", "PingFang SC", sans-serif';
+    ctx.textAlign = opts.align || 'left';
+    ctx.textBaseline = opts.baseline || 'alphabetic';
+    if (opts.halo) {
+      ctx.lineWidth = opts.haloWidth || 3;
+      ctx.strokeStyle = opts.halo;
+      ctx.lineJoin = 'round';
+      ctx.strokeText(text, x, y);
+    }
+    ctx.fillStyle = color;
+    ctx.fillText(text, x, y);
+    ctx.restore();
+  }
+
+  function drawArrow2D(ctx, x1, y1, x2, y2, color, width, head) {
+    const ang = Math.atan2(y2 - y1, x2 - x1);
+    const h = head || 7;
+    ctx.save();
+    ctx.strokeStyle = color;
+    ctx.fillStyle = color;
+    ctx.lineWidth = width || 1.8;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(x1, y1);
+    ctx.lineTo(x2, y2);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(x2, y2);
+    ctx.lineTo(x2 - h * Math.cos(ang - Math.PI / 7), y2 - h * Math.sin(ang - Math.PI / 7));
+    ctx.lineTo(x2 - h * Math.cos(ang + Math.PI / 7), y2 - h * Math.sin(ang + Math.PI / 7));
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+
+  function drawArrow3D(ctx, projFn, from, to, color, width, text, dx, dy) {
+    const a = projFn(from), b = projFn(to);
+    if (a.behind || b.behind) return;
+    drawArrow2D(ctx, a.u, a.v, b.u, b.v, color, width, 7);
+    if (text) {
+      labelText(ctx, text, b.u + dx, b.v + dy, color, {
+        font: '700 11.5px "Microsoft YaHei", "PingFang SC", sans-serif',
+        halo: 'rgba(248,250,252,0.94)', haloWidth: 3
+      });
+    }
+  }
+
+  function drawSegment(ctx, projFn, a, b) {
+    const pa = projFn(a), pb = projFn(b);
+    if (pa.behind || pb.behind) return;
+    ctx.beginPath();
+    ctx.moveTo(pa.u, pa.v);
+    ctx.lineTo(pb.u, pb.v);
+    ctx.stroke();
+  }
+
+  /* ---------- 3D 场景 ---------- */
+  function renderScene(mainCam) {
+    const ctx = sceneCv.ctx;
+    begin(ctx, sceneCv);
+    ctx.fillStyle = '#f8fafc';
+    ctx.fillRect(0, 0, SCENE_W, SCENE_H);
+
+    const vc = getViewCamera();
+    const pv = p => projectPoint(p, vc);
+
+    // 地面网格
+    ctx.save();
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = '#dbe4f0';
+    for (let i = -4; i <= 4; i++) {
+      drawSegment(ctx, pv, [i, 0, -4], [i, 0, 4]);
+      drawSegment(ctx, pv, [-4, 0, i], [4, 0, i]);
+    }
+    ctx.restore();
+
+    // 世界坐标轴
+    const origin = [0, 0, 0];
+    drawArrow3D(ctx, pv, origin, [2.6, 0, 0], '#c92a2a', 1.8, 'X', 5, 14);
+    drawArrow3D(ctx, pv, origin, [0, 2.6, 0], '#2b8a3e', 1.8, 'Y', -5, -9);
+    drawArrow3D(ctx, pv, origin, [0, 0, 1.5], '#1864ab', 1.8, 'Z', 4, 12);
+
+    // 点到相机中心的连线
+    points.forEach(pt => {
+      const isSel = pt.id === state.selected;
+      const a = pv(pt.pos), b = pv(mainCam.pos);
+      if (a.behind || b.behind) return;
+      ctx.save();
+      ctx.beginPath();
+      if (isSel) ctx.setLineDash([6, 5]);
+      ctx.strokeStyle = isSel ? pt.color : 'rgba(100,116,139,0.18)';
+      ctx.lineWidth = isSel ? 1.5 : 1;
+      ctx.moveTo(a.u, a.v);
+      ctx.lineTo(b.u, b.v);
+      ctx.stroke();
+      ctx.restore();
+    });
+
+    // 相机视锥（用图像平面截出的四棱锥）
+    const pd = 1.25;
+    const half = pd * Math.tan(rad(state.fov) / 2);
+    const center = V.add(mainCam.pos, V.mul(mainCam.forward, pd));
+    const corners = [
+      V.add(V.add(center, V.mul(mainCam.right, half)), V.mul(mainCam.down, half)),
+      V.add(V.add(center, V.mul(mainCam.right, half)), V.mul(mainCam.down, -half)),
+      V.add(V.add(center, V.mul(mainCam.right, -half)), V.mul(mainCam.down, -half)),
+      V.add(V.add(center, V.mul(mainCam.right, -half)), V.mul(mainCam.down, half))
+    ];
+    const pc = corners.map(pv);
+    const camP = pv(mainCam.pos);
+    if (pc.every(p => !p.behind) && !camP.behind) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(pc[0].u, pc[0].v);
+      for (let i = 1; i < 4; i++) ctx.lineTo(pc[i].u, pc[i].v);
+      ctx.closePath();
+      ctx.fillStyle = 'rgba(59,130,246,0.08)';
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(37,99,235,0.55)';
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+      ctx.strokeStyle = 'rgba(37,99,235,0.22)';
+      ctx.lineWidth = 1;
+      for (const c of pc) {
+        ctx.beginPath();
+        ctx.moveTo(camP.u, camP.v);
+        ctx.lineTo(c.u, c.v);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    // 相机本体 + 相机自己的三个轴（颜色对应图例，不在画面上堆文字）
+    if (!camP.behind) {
+      const L = 1.0;
+      drawArrow3D(ctx, pv, mainCam.pos, V.add(mainCam.pos, V.mul(mainCam.right, L)), '#e03131', 2.2);
+      drawArrow3D(ctx, pv, mainCam.pos, V.add(mainCam.pos, V.mul(mainCam.down, L)), '#2f9e44', 2.2);
+      drawArrow3D(ctx, pv, mainCam.pos, V.add(mainCam.pos, V.mul(mainCam.forward, L)), '#1971c2', 2.2);
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(camP.u, camP.v, 5, 0, Math.PI * 2);
+      ctx.fillStyle = '#1e293b';
+      ctx.fill();
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // 世界点
+    points.forEach(pt => {
+      const p = pv(pt.pos);
+      if (p.behind) return;
+      const isSel = pt.id === state.selected;
+      ctx.save();
+      if (isSel) {
+        ctx.beginPath();
+        ctx.arc(p.u, p.v, 13, 0, Math.PI * 2);
+        ctx.strokeStyle = pt.color;
+        ctx.globalAlpha = 0.35;
+        ctx.lineWidth = 2;
+        ctx.stroke();
+        ctx.globalAlpha = 1;
+      }
+      ctx.beginPath();
+      ctx.arc(p.u, p.v, isSel ? 6.5 : 5.5, 0, Math.PI * 2);
+      ctx.fillStyle = pt.color;
+      ctx.fill();
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      ctx.restore();
+
+      labelText(ctx, pt.id, p.u + 10, p.v - 9, isSel ? '#0f172a' : '#334155', {
+        font: (isSel ? '700 13px ' : '600 12px ') + '"Microsoft YaHei", "PingFang SC", sans-serif',
+        halo: 'rgba(248,250,252,0.94)', haloWidth: 3
+      });
+    });
+  }
+
+  /* ---------- 相机图像 ---------- */
+  function drawEdgeMarker(ctx, pt, proj) {
+    const u = clamp(proj.u, 16, IMG_W - 16);
+    const v = clamp(proj.v, 16, IMG_H - 16);
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(u, v, 8, 0, Math.PI * 2);
+    ctx.setLineDash([3, 3]);
+    ctx.strokeStyle = pt.color;
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.beginPath();
+    ctx.arc(u, v, 2.5, 0, Math.PI * 2);
+    ctx.fillStyle = pt.color;
+    ctx.fill();
+    ctx.restore();
+  }
+
+  function drawImageBanner(ctx, text, color) {
+    ctx.save();
+    ctx.font = '600 12px "Microsoft YaHei", "PingFang SC", sans-serif';
+    const w = Math.min(IMG_W - 24, ctx.measureText(text).width + 24);
+    const x = (IMG_W - w) / 2;
+    roundedRect(ctx, x, 14, w, 26, 8);
+    ctx.fillStyle = 'rgba(30, 27, 75, 0.92)';
+    ctx.fill();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+    ctx.fillStyle = '#ede9fe';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(text, IMG_W / 2, 14 + 13.5);
+    ctx.restore();
+  }
+
+  function drawImageCallout(ctx, pt, proj) {
+    if (proj.behind) return;
+    const text = proj.inFrame
+      ? pt.id + ' → (' + fmt(proj.u, 1) + ', ' + fmt(proj.v, 1) + ')'
+      : pt.id + ' 在画面外 → (' + fmt(proj.u, 1) + ', ' + fmt(proj.v, 1) + ')';
+    ctx.save();
+    ctx.font = '600 12px "Microsoft YaHei", "PingFang SC", "Consolas", sans-serif';
+    const w = Math.min(IMG_W - 24, ctx.measureText(text).width + 22);
+    const x = 12, y = IMG_H - 12 - 28;
+    roundedRect(ctx, x, y, w, 28, 8);
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.88)';
+    ctx.fill();
+    ctx.strokeStyle = pt.color;
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+    ctx.fillStyle = '#f8fafc';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(text, x + 11, y + 14.5);
+    ctx.restore();
+  }
+
+  function renderImage(mainCam) {
+    const ctx = imageCv.ctx;
+    begin(ctx, imageCv);
+    ctx.fillStyle = '#0b1220';
+    ctx.fillRect(0, 0, IMG_W, IMG_H);
+
+    // 像素网格（每 50 px 一条，略可见）
+    ctx.save();
+    ctx.strokeStyle = 'rgba(255,255,255,0.055)';
+    ctx.lineWidth = 1;
+    for (let i = 0; i <= IMG_W; i += 50) {
+      ctx.beginPath();
+      ctx.moveTo(i + 0.5, 0);
+      ctx.lineTo(i + 0.5, IMG_H);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(0, i + 0.5);
+      ctx.lineTo(IMG_W, i + 0.5);
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    // 刻度文字（只标 100 / 200 / 300）
+    ctx.save();
+    ctx.font = '10px ui-monospace, Consolas, monospace';
+    ctx.fillStyle = 'rgba(148,163,184,0.65)';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+    for (let i = 100; i <= 300; i += 100) {
+      ctx.fillText(String(i), i + 4, 5);
+      ctx.fillText(String(i), 5, i + 3);
+    }
+    ctx.restore();
+
+    // 主点十字（中间留空）
+    ctx.save();
+    ctx.strokeStyle = 'rgba(56,189,248,0.85)';
+    ctx.lineWidth = 1.3;
+    ctx.beginPath();
+    ctx.moveTo(IMG_W / 2 - 12, IMG_H / 2); ctx.lineTo(IMG_W / 2 - 4, IMG_H / 2);
+    ctx.moveTo(IMG_W / 2 + 4, IMG_H / 2); ctx.lineTo(IMG_W / 2 + 12, IMG_H / 2);
+    ctx.moveTo(IMG_W / 2, IMG_H / 2 - 12); ctx.lineTo(IMG_W / 2, IMG_H / 2 - 4);
+    ctx.moveTo(IMG_W / 2, IMG_H / 2 + 4); ctx.lineTo(IMG_W / 2, IMG_H / 2 + 12);
+    ctx.stroke();
+    ctx.restore();
+
+    const sel = pointById(state.selected);
+    const selProj = projectPoint(sel.pos, mainCam);
+    const projections = points.map(pt => ({ pt: pt, pr: projectPoint(pt.pos, mainCam) }));
+
+    if (!selProj.behind && !selProj.inFrame) {
+      drawEdgeMarker(ctx, sel, selProj);
+    }
+
+    // 可见的点：远的先画，近的最后画
+    const visible = projections
+      .filter(x => !x.pr.behind && x.pr.inFrame)
+      .sort((a, b) => b.pr.z - a.pr.z);
+
+    visible.forEach(x => {
+      const pt = x.pt, pr = x.pr;
+      const isSel = pt.id === state.selected;
+      ctx.save();
+      if (isSel) {
+        ctx.beginPath();
+        ctx.arc(pr.u, pr.v, 13, 0, Math.PI * 2);
+        ctx.strokeStyle = pt.color;
+        ctx.globalAlpha = 0.6;
+        ctx.lineWidth = 2;
+        ctx.stroke();
+        ctx.globalAlpha = 1;
+      }
+      ctx.beginPath();
+      ctx.arc(pr.u, pr.v, isSel ? 7 : 5.5, 0, Math.PI * 2);
+      ctx.fillStyle = pt.color;
+      ctx.fill();
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      ctx.restore();
+
+      labelText(ctx, pt.id, pr.u + 10, pr.v - 10, '#f8fafc', {
+        font: (isSel ? '700 13px ' : '600 12px ') + '"Microsoft YaHei", "PingFang SC", sans-serif',
+        halo: '#0b1220', haloWidth: 3
+      });
+    });
+
+    if (selProj.behind) {
+      drawImageBanner(ctx, sel.id + ' 在相机后方（Z_c = ' + fmt(selProj.z) + '）· 无法投影', sel.color);
+    }
+    drawImageCallout(ctx, sel, selProj);
+  }
+
+  /* ---------- 文字信息 ---------- */
+  function projectionStatus(proj) {
+    if (proj.behind) return { cls: 'behind', text: '相机后方' };
+    if (!proj.inFrame) {
+      return { cls: 'out', text: '画面外 (' + fmt(proj.u, 1) + ', ' + fmt(proj.v, 1) + ')' };
+    }
+    return { cls: 'ok', text: '可见 (' + fmt(proj.u, 1) + ', ' + fmt(proj.v, 1) + ')' };
+  }
+
+  function updateReadout(mainCam) {
+    $('camReadout').innerHTML =
+      '相机位置 C = <b>' + fmtVec(mainCam.pos) + '</b><br>' +
+      '朝向：看向原点 (0, 0, 0)<br>' +
+      'FOV = <b>' + fmt(state.fov, 2) + '°</b> → fx = fy = <b>' + fmt(mainCam.focal, 1) + ' px</b><br>' +
+      '主点 (cx, cy) = (200, 200)';
+  }
+
+  function updateVisibility(mainCam) {
+    $('visibilityList').innerHTML = points.map(p => {
+      const proj = projectPoint(p.pos, mainCam);
+      const st = projectionStatus(proj);
+      const sel = p.id === state.selected ? ' selected' : '';
+      return '<span class="vis-chip ' + st.cls + sel + '">' +
+        '<span class="dot" style="background:' + p.color + '"></span>' +
+        p.id + ' · ' + st.text + '</span>';
+    }).join('');
+  }
+
+  function updatePipeline(mainCam, sel, selProj) {
+    $('pWorld').textContent = sel.id + ' = ' + fmtVec(sel.pos);
+    $('worldDot').style.background = sel.color;
+    $('pCam').textContent = '(' + fmt(selProj.x) + ', ' + fmt(selProj.y) + ', ' + fmt(selProj.z) + ')';
+
+    const statusEl = $('pStatus');
+    statusEl.className = 'pill';
+    if (selProj.behind) {
+      $('pPixel').textContent = '—';
+      $('pFormula').textContent = 'Z_c = ' + fmt(selProj.z) + ' ≤ 0：点在相机后方，没有像素坐标';
+      statusEl.classList.add('behind');
+      statusEl.textContent = '相机后方 · 无法投影';
+    } else {
+      $('pPixel').textContent = '(' + fmt(selProj.u) + ', ' + fmt(selProj.v) + ')';
+      $('pFormula').innerHTML =
+        'u = ' + fmt(mainCam.focal, 1) + ' × ' + fmt(selProj.x) + ' / ' + fmt(selProj.z) + ' + 200 = ' + fmt(selProj.u) + '<br>' +
+        'v = ' + fmt(mainCam.focal, 1) + ' × ' + fmt(selProj.y) + ' / ' + fmt(selProj.z) + ' + 200 = ' + fmt(selProj.v);
+      if (selProj.inFrame) {
+        statusEl.classList.add('ok');
+        statusEl.textContent = '在画面内 · 可见';
+      } else {
+        statusEl.classList.add('out');
+        statusEl.textContent = '在画面外';
+      }
+    }
+  }
+
+  function updatePointButtons() {
+    document.querySelectorAll('.point-btn').forEach(btn => {
+      btn.classList.toggle('active', btn.dataset.id === state.selected);
+    });
+  }
+
+  function syncSliders() {
+    $('yaw').value = state.yaw;
+    $('yawV').textContent = Math.round(state.yaw) + '°';
+    $('pitch').value = state.pitch;
+    $('pitchV').textContent = Math.round(state.pitch) + '°';
+    $('dist').value = state.dist;
+    $('distV').textContent = state.dist.toFixed(1);
+    $('fov').value = state.fov;
+    $('fovV').textContent = state.fov.toFixed(2) + '°';
+  }
+
+  function updateAll() {
+    syncSliders();
+    updatePointButtons();
+    const mainCam = getMainCamera();
+    const sel = pointById(state.selected);
+    const selProj = projectPoint(sel.pos, mainCam);
+    updateReadout(mainCam);
+    updateVisibility(mainCam);
+    updatePipeline(mainCam, sel, selProj);
+    renderScene(mainCam);
+    renderImage(mainCam);
+  }
+
+  /* ---------- 交互 ---------- */
+  function buildPointList() {
+    $('pointList').innerHTML = points.map(p =>
+      '<button type="button" class="point-btn" data-id="' + p.id + '">' +
+      '<span class="dot" style="background:' + p.color + '"></span>' +
+      '<span class="pid">' + p.id + '</span>' +
+      '<span class="pcoord">(' + p.pos.join(', ') + ')</span>' +
+      '</button>'
+    ).join('');
+    $('pointList').addEventListener('click', e => {
+      const btn = e.target.closest('.point-btn');
+      if (!btn) return;
+      state.selected = btn.dataset.id;
+      updateAll();
+    });
+  }
+
+  function bindSlider(id, setter) {
+    const el = $(id);
+    el.addEventListener('input', () => {
+      setter(parseFloat(el.value));
+      updateAll();
+    });
+  }
+  bindSlider('yaw', v => { state.yaw = v; });
+  bindSlider('pitch', v => { state.pitch = v; });
+  bindSlider('dist', v => { state.dist = v; });
+  bindSlider('fov', v => { state.fov = v; });
+
+  $('presets').addEventListener('click', e => {
+    const btn = e.target.closest('button[data-preset]');
+    if (!btn) return;
+    const name = btn.dataset.preset;
+    if (name === 'front') {
+      Object.assign(state, { yaw: 0, pitch: 0, dist: 5, fov: FOV_DEFAULT });
+    } else if (name === 'side') {
+      Object.assign(state, { yaw: 55, pitch: 10, dist: 5.5, fov: FOV_DEFAULT });
+    } else if (name === 'top') {
+      Object.assign(state, { yaw: 0, pitch: 45, dist: 6, fov: FOV_DEFAULT });
+    } else if (name === 'wide') {
+      Object.assign(state, { yaw: 0, pitch: 0, dist: 5, fov: 82 });
+    } else if (name === 'reset') {
+      Object.assign(state, defaults, { selected: 'A' });
+      Object.assign(viewState, viewDefaults);
+    }
+    updateAll();
+  });
+
+  // 3D 场景：拖动旋转观察视角，点击选点，滚轮缩放
+  let drag = null;
+
+  function sceneCoords(e) {
+    const rect = sceneEl.getBoundingClientRect();
+    return {
+      x: (e.clientX - rect.left) * SCENE_W / rect.width,
+      y: (e.clientY - rect.top) * SCENE_H / rect.height
+    };
+  }
+
+  function pickPointAt(x, y) {
+    const vc = getViewCamera();
+    let best = null, bestD = Infinity;
+    for (const p of points) {
+      const pr = projectPoint(p.pos, vc);
+      if (pr.behind) continue;
+      const d = Math.hypot(pr.u - x, pr.v - y);
+      if (d < bestD) { bestD = d; best = p; }
+    }
+    if (best && bestD <= 16) {
+      state.selected = best.id;
+      updateAll();
+    }
+  }
+
+  sceneEl.addEventListener('pointerdown', e => {
+    if (e.button !== 0) return;
+    const c = sceneCoords(e);
+    drag = { x: c.x, y: c.y, lastX: c.x, lastY: c.y, moved: 0, pointerId: e.pointerId };
+    sceneEl.setPointerCapture(e.pointerId);
+  });
+
+  sceneEl.addEventListener('pointermove', e => {
+    if (!drag || e.pointerId !== drag.pointerId) return;
+    const c = sceneCoords(e);
+    const dx = c.x - drag.lastX, dy = c.y - drag.lastY;
+    drag.lastX = c.x; drag.lastY = c.y;
+    drag.moved += Math.hypot(dx, dy);
+    if (drag.moved > 3) {
+      viewState.yaw = wrapDeg(viewState.yaw - dx * 0.35);
+      viewState.pitch = clamp(viewState.pitch + dy * 0.25, 8, 78);
+      updateAll();
+    }
+  });
+
+  function endDrag(e) {
+    if (!drag || e.pointerId !== drag.pointerId) return;
+    const wasClick = drag.moved <= 3;
+    const x = drag.lastX, y = drag.lastY;
+    drag = null;
+    if (wasClick) pickPointAt(x, y);
+  }
+  sceneEl.addEventListener('pointerup', endDrag);
+  sceneEl.addEventListener('pointercancel', e => {
+    if (drag && e.pointerId === drag.pointerId) drag = null;
+  });
+
+  sceneEl.addEventListener('wheel', e => {
+    e.preventDefault();
+    viewState.dist = clamp(viewState.dist * (1 + Math.sign(e.deltaY) * 0.08), 12, 24);
+    updateAll();
+  }, { passive: false });
+
+  buildPointList();
+  updateAll();
+})();
+</script>
+</body>
+</html>

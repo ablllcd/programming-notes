@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>视锥（View Frustum）示意图</title>
+  <style>
+    :root {
+      --bg: #f7f8fa;
+      --card: #ffffff;
+      --border: #e2e5ea;
+      --text: #1f2329;
+      --muted: #646a73;
+      --blue: #2563eb;
+      --orange: #ea580c;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 28px 16px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+    }
+    .container {
+      max-width: 760px;
+      margin: 0 auto;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 22px 24px;
+      box-shadow: 0 2px 10px rgba(0, 0, 0, 0.04);
+    }
+    h1 { margin: 0 0 6px; font-size: 18px; }
+    .subtitle { margin: 0 0 16px; font-size: 13px; color: var(--muted); }
+    .controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding-bottom: 14px;
+      margin-bottom: 14px;
+      border-bottom: 1px solid var(--border);
+      font-size: 13px;
+    }
+    .btns { display: flex; gap: 6px; }
+    .mode-btn {
+      padding: 6px 12px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: #fff;
+      color: var(--text);
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    .mode-btn.active {
+      background: var(--blue);
+      border-color: var(--blue);
+      color: #fff;
+    }
+    .control-item {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      color: var(--muted);
+    }
+    input[type="range"] { width: 120px; accent-color: var(--blue); }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-variant-numeric: tabular-nums; }
+    svg { width: 100%; height: auto; user-select: none; display: block; }
+    .caption {
+      margin-top: 10px;
+      font-size: 13px;
+      color: var(--muted);
+      line-height: 1.6;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>视锥（View Frustum）示意图：为什么相机可见空间是四棱台</h1>
+    <p class="subtitle">切换“透视视锥”与“正交视图”对比，拖动 FOV 滑块观察视锥张角变化。</p>
+
+    <div class="controls">
+      <div class="btns">
+        <button id="btnPersp" class="mode-btn active">透视视锥（棱台）</button>
+        <button id="btnOrtho" class="mode-btn">正交视图（长方体）</button>
+      </div>
+      <label id="fovControl" class="control-item">
+        <span>FOV 张角</span>
+        <input id="fovSlider" type="range" min="18" max="36" value="28" />
+        <span id="fovVal" class="mono" style="color:var(--text);width:32px;">28°</span>
+      </label>
+    </div>
+
+    <svg id="svg" viewBox="0 0 460 255">
+      <polygon id="faceBack" fill="#2563eb" fill-opacity="0.06" />
+      <polygon id="faceBottom" fill="#2563eb" fill-opacity="0.10" />
+      <polygon id="faceTop" fill="#2563eb" fill-opacity="0.08" />
+
+      <polygon id="farPlane" fill="#2563eb" fill-opacity="0.12" stroke="#2563eb" stroke-width="1.8" />
+
+      <g id="tipRays" stroke="#64748b" stroke-width="1.2" stroke-dasharray="4 3" opacity="0.65">
+        <line id="tip0" /><line id="tip1" /><line id="tip2" /><line id="tip3" />
+      </g>
+
+      <g stroke="#2563eb" stroke-width="1.7">
+        <line id="edge0" /><line id="edge1" /><line id="edge2" /><line id="edge3" />
+      </g>
+
+      <polygon id="nearPlane" fill="#ea580c" fill-opacity="0.18" stroke="#ea580c" stroke-width="2" />
+
+      <line id="axisLine" stroke="#64748b" stroke-width="1.1" stroke-dasharray="5 4" opacity="0.65" />
+      <text id="axisLabel" font-size="11" fill="#64748b">+Z</text>
+
+      <g id="camGroup">
+        <circle cx="52" cy="130" r="5" fill="#1f2329" />
+        <text x="20" y="152" font-size="11" font-weight="600" fill="#1f2329">镜头小孔 O</text>
+      </g>
+
+      <text id="nearLabel" font-size="11" font-weight="600" fill="#ea580c">近裁剪面 znear</text>
+      <text id="farLabel" font-size="11" font-weight="600" fill="#2563eb">远裁剪面 zfar</text>
+      <text id="tipLabel" font-size="10.5" fill="#64748b">切掉的尖端</text>
+      <text id="centerHint" font-size="11" font-weight="500" fill="#1f2329" opacity="0.85"></text>
+    </svg>
+
+    <div id="caption" class="caption"></div>
+  </div>
+
+  <script>
+    const el = (id) => document.getElementById(id);
+    let mode = 'persp';
+    const OX = 52;
+    const OY = 130;
+
+    function proj(depth, lat, up) {
+      return { x: OX + depth + lat * 0.42, y: OY - up - lat * 0.24 };
+    }
+    function pts(arr) {
+      return arr.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
+    }
+    function setLine(id, a, b) {
+      const l = el(id);
+      l.setAttribute('x1', a.x); l.setAttribute('y1', a.y);
+      l.setAttribute('x2', b.x); l.setAttribute('y2', b.y);
+    }
+
+    function draw() {
+      const isPersp = mode === 'persp';
+      el('btnPersp').classList.toggle('active', isPersp);
+      el('btnOrtho').classList.toggle('active', !isPersp);
+      el('fovControl').style.opacity = isPersp ? '1' : '0.35';
+      el('fovSlider').disabled = !isPersp;
+
+      const fovDeg = Number(el('fovSlider').value);
+      el('fovVal').textContent = `${fovDeg}°`;
+      const tanHalf = Math.tan(((fovDeg / 2) * Math.PI) / 180);
+
+      const dNear = 105;
+      const dFar = 295;
+      const hNear = isPersp ? dNear * tanHalf * 1.15 : 46;
+      const wNear = hNear * 1.2;
+      const hFar = isPersp ? dFar * tanHalf * 1.15 : 46;
+      const wFar = hFar * 1.2;
+
+      const N = [
+        proj(dNear, -wNear, -hNear), proj(dNear, wNear, -hNear),
+        proj(dNear, wNear, hNear),   proj(dNear, -wNear, hNear),
+      ];
+      const F = [
+        proj(dFar, -wFar, -hFar), proj(dFar, wFar, -hFar),
+        proj(dFar, wFar, hFar),   proj(dFar, -wFar, hFar),
+      ];
+      const O = proj(0, 0, 0);
+
+      el('faceBack').setAttribute('points', pts([N[1], F[1], F[2], N[2]]));
+      el('faceBottom').setAttribute('points', pts([N[0], F[0], F[1], N[1]]));
+      el('faceTop').setAttribute('points', pts([N[3], F[3], F[2], N[2]]));
+      el('nearPlane').setAttribute('points', pts(N));
+      el('farPlane').setAttribute('points', pts(F));
+
+      for (let i = 0; i < 4; i++) {
+        setLine(`edge${i}`, N[i], F[i]);
+        if (isPersp) {
+          setLine(`tip${i}`, O, N[i]);
+        } else {
+          setLine(`tip${i}`, proj(0, i === 1 || i === 2 ? wNear : -wNear, i === 2 || i === 3 ? hNear : -hNear), N[i]);
+        }
+      }
+
+      setLine('axisLine', O, proj(dFar + 45, 0, 0));
+      el('axisLabel').setAttribute('x', OX + dFar + 48);
+      el('axisLabel').setAttribute('y', OY + 4);
+
+      el('nearLabel').setAttribute('x', N[0].x - 28);
+      el('nearLabel').setAttribute('y', Math.min(244, N[0].y + 18));
+      el('farLabel').setAttribute('x', F[0].x - 22);
+      el('farLabel').setAttribute('y', Math.min(246, F[0].y + 18));
+      el('tipLabel').style.display = isPersp ? '' : 'none';
+      el('tipLabel').setAttribute('x', OX + 22);
+      el('tipLabel').setAttribute('y', N[3].y + 2);
+
+      el('camGroup').style.display = isPersp ? '' : 'none';
+      el('centerHint').setAttribute('x', OX + (dNear + dFar) / 2 - 42);
+      el('centerHint').setAttribute('y', OY + 6);
+      el('centerHint').textContent = isPersp ? '可见空间 = 视锥' : '可见空间 = 长方体';
+
+      el('caption').textContent = isPersp
+        ? '透视投影：4 条射线从镜头小孔发散出去，自然形成无限四棱锥；再用 znear 和 zfar 前后切两刀，剩下的平顶四棱台就是视锥（越远截面越大）。'
+        : '正交投影：4 条射线互相平行，没有小孔发散，被 znear 和 zfar 切完就是一个规整的长方体（远近一样大）。';
+    }
+
+    el('btnPersp').addEventListener('click', () => { mode = 'persp'; draw(); });
+    el('btnOrtho').addEventListener('click', () => { mode = 'ortho'; draw(); });
+    el('fovSlider').addEventListener('input', draw);
+    draw();
+  </script>
+</body>
+</html>

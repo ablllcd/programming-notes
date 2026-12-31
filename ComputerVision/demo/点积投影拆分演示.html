@@ -1,0 +1,441 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>点积投影拆分演示：为什么 aₓbₓ + aᵧbᵧ = ||a||·||b||·cosθ</title>
+  <style>
+    :root {
+      --bg: #f7f8fa;
+      --card: #ffffff;
+      --border: #e2e5ea;
+      --text: #1f2329;
+      --muted: #646a73;
+      --blue: #2563eb;
+      --orange: #ea580c;
+      --green: #16a34a;
+      --subtle: #f2f4f7;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 28px 16px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+    }
+    .container {
+      max-width: 820px;
+      margin: 0 auto;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 22px 24px;
+      box-shadow: 0 2px 10px rgba(0, 0, 0, 0.04);
+    }
+    h1 {
+      margin: 0 0 6px;
+      font-size: 18px;
+    }
+    .subtitle {
+      margin: 0 0 16px;
+      font-size: 13px;
+      color: var(--muted);
+    }
+    .controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding-bottom: 14px;
+      margin-bottom: 16px;
+      border-bottom: 1px solid var(--border);
+      font-size: 13px;
+    }
+    .steps {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .step-btn {
+      padding: 6px 12px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: #fff;
+      color: var(--text);
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+    .step-btn.active {
+      background: var(--blue);
+      border-color: var(--blue);
+      color: #fff;
+    }
+    .control-item {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      color: var(--muted);
+    }
+    input[type="range"] {
+      width: 110px;
+      accent-color: var(--blue);
+    }
+    .mono {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-variant-numeric: tabular-nums;
+    }
+    .main {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 20px;
+    }
+    svg {
+      width: 100%;
+      max-width: 400px;
+      height: auto;
+      flex-shrink: 0;
+      user-select: none;
+    }
+    .info {
+      flex: 1;
+      min-width: 240px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      font-size: 13px;
+    }
+    .step-title { font-weight: 600; font-size: 14px; }
+    .step-desc { color: var(--muted); line-height: 1.6; }
+    .nums {
+      padding: 12px 14px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .row { display: flex; justify-content: space-between; }
+    .divider { border-top: 1px solid var(--border); padding-top: 6px; font-weight: 600; }
+    .formula {
+      padding: 10px 14px;
+      border-radius: 8px;
+      background: var(--subtle);
+      font-size: 13px;
+      line-height: 1.5;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>点积投影拆分：4 步看懂为什么 aₓbₓ + aᵧbᵧ = ||a||·||b||·cosθ</h1>
+    <p class="subtitle">点击上方 1~4 步，也可以拖动 b̂ 的角度验证任意方向都成立。</p>
+
+    <div class="controls">
+      <div class="steps">
+        <button data-step="1" class="step-btn">1. 拆分 a</button>
+        <button data-step="2" class="step-btn active">2. 分段投影</button>
+        <button data-step="3" class="step-btn">3. 影子和</button>
+        <button data-step="4" class="step-btn">4. 乘 ||b||</button>
+      </div>
+      <label class="control-item">
+        <span>b̂ 角度</span>
+        <input id="alphaSlider" type="range" min="15" max="68" value="32" />
+        <span id="alphaVal" class="mono" style="color:var(--text);width:32px;">32°</span>
+      </label>
+    </div>
+
+    <div class="main">
+      <svg id="svg" viewBox="0 0 360 270">
+        <defs>
+          <marker id="m-a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 0 1 L 10 5 L 0 9 z" fill="#1f2329" />
+          </marker>
+          <marker id="m-x" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 0 1 L 10 5 L 0 9 z" fill="#ea580c" />
+          </marker>
+          <marker id="m-y" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 0 1 L 10 5 L 0 9 z" fill="#16a34a" />
+          </marker>
+          <marker id="m-b" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 0 1 L 10 5 L 0 9 z" fill="#2563eb" />
+          </marker>
+        </defs>
+
+        <line x1="30" y1="232" x2="338" y2="232" stroke="#cbd5e1" stroke-width="1" />
+        <line x1="56" y1="252" x2="56" y2="18" stroke="#cbd5e1" stroke-width="1" />
+        <text x="342" y="236" font-size="11" fill="#64748b">X</text>
+        <text x="51" y="13" font-size="11" fill="#64748b">Y</text>
+
+        <line id="bAxis" stroke="#2563eb" stroke-width="1.2" stroke-dasharray="5 4" opacity="0.55" />
+
+        <g id="projGroup">
+          <line id="drop1" stroke="#ea580c" stroke-width="1.3" stroke-dasharray="3 3" opacity="0.85" />
+          <line id="drop2" stroke="#16a34a" stroke-width="1.3" stroke-dasharray="3 3" opacity="0.85" />
+          <polyline id="right1" fill="none" stroke="#ea580c" stroke-width="1.1" opacity="0.85" />
+          <polyline id="right2" fill="none" stroke="#16a34a" stroke-width="1.1" opacity="0.85" />
+
+          <line id="segX" stroke="#ea580c" stroke-width="5" stroke-linecap="butt" opacity="0.92" />
+          <line id="segY" stroke="#16a34a" stroke-width="5" stroke-linecap="butt" opacity="0.92" />
+
+          <circle id="p1Dot" r="3" fill="#ea580c" />
+          <circle id="p2Dot" r="3" fill="#16a34a" />
+
+          <text id="segXLabel" font-size="11" font-weight="600" fill="#ea580c">aₓ·b̂ₓ</text>
+          <text id="segYLabel" font-size="11" font-weight="600" fill="#16a34a">aᵧ·b̂ᵧ</text>
+        </g>
+
+        <g id="compGroup">
+          <line id="vecAx" stroke="#ea580c" stroke-width="2.4" marker-end="url(#m-x)" />
+          <line id="vecAy" stroke="#16a34a" stroke-width="2.4" marker-end="url(#m-y)" />
+          <text id="axLabel" font-size="12" font-weight="600" fill="#ea580c">aₓ·î</text>
+          <text id="ayLabel" font-size="12" font-weight="600" fill="#16a34a">aᵧ·ĵ</text>
+        </g>
+
+        <line id="vecA" stroke="#1f2329" stroke-width="2.2" marker-end="url(#m-a)" />
+        <text id="aLabel" font-size="12" font-weight="600" fill="#1f2329">a</text>
+
+        <line id="vecBhat" stroke="#2563eb" stroke-width="2.2" marker-end="url(#m-b)" />
+        <text id="bhatLabel" font-size="12" font-weight="600" fill="#2563eb">b̂</text>
+
+        <g id="totalGroup">
+          <line id="totalLine" stroke="#2563eb" stroke-width="2" />
+          <line id="tickStart" stroke="#2563eb" stroke-width="1.5" />
+          <line id="tickEnd" stroke="#2563eb" stroke-width="1.5" />
+          <text id="totalLabel" font-size="11" font-weight="600" fill="#2563eb">总投影 = aₓ·b̂ₓ + aᵧ·b̂ᵧ</text>
+        </g>
+
+        <circle cx="56" cy="232" r="3" fill="#1f2329" />
+        <text x="41" y="246" font-size="11" fill="#1f2329">O</text>
+      </svg>
+
+      <div class="info">
+        <div id="stepTitle" class="step-title"></div>
+        <div id="stepDesc" class="step-desc"></div>
+
+        <div class="nums mono">
+          <div class="row">
+            <span style="color:var(--muted)">橙段 aₓ·b̂ₓ</span>
+            <span style="color:var(--orange)" id="numX">1.866</span>
+          </div>
+          <div class="row">
+            <span style="color:var(--muted)">绿段 aᵧ·b̂ᵧ</span>
+            <span style="color:var(--green)" id="numY">0.689</span>
+          </div>
+          <div class="row divider">
+            <span>两段相加</span>
+            <span id="numSum">2.555</span>
+          </div>
+          <div class="row" style="color:var(--muted)">
+            <span id="geomLabel">||a||·cosθ</span>
+            <span id="numGeom">2.555</span>
+          </div>
+        </div>
+
+        <div id="formulaBox" class="formula mono"></div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const O = { x: 56, y: 232 };
+    const SCALE = 72;
+    const toSvg = (x, y) => ({ x: O.x + x * SCALE, y: O.y - y * SCALE });
+
+    const ax = 2.2;
+    const ay = 1.3;
+    const aLen = Math.hypot(ax, ay);
+    const bScale = 2.0;
+
+    let currentStep = 2;
+    const el = (id) => document.getElementById(id);
+
+    const stepInfo = {
+      1: {
+        title: '第 1 步：把斜着的向量 a 拆成横、竖两段',
+        desc: '从原点 O 到箭头 a，等价于先沿 X 轴走 aₓ 步（橙色），再沿 Y 轴走 aᵧ 步（绿色）：a = aₓ·î + aᵧ·ĵ。',
+        formula: 'a = aₓ·î + aᵧ·ĵ  (aₓ=2.2, aᵧ=1.3)',
+      },
+      2: {
+        title: '第 2 步：两段分别往 b̂ 轴上作垂线投影',
+        desc: '橙色箭头投下去得到橙色粗段，绿色箭头接着往 b̂ 轴投下去得到绿色粗段——它们首尾相接，正好等于 a 整体投下去的影子！',
+        formula: 'proj(a) = aₓ·proj(î) + aᵧ·proj(ĵ)',
+      },
+      3: {
+        title: '第 3 步：代入全等三角形的对称结论',
+        desc: '因为 î、ĵ、b̂ 长度都是 1，proj(î) = b̂ₓ、proj(ĵ) = b̂ᵧ。所以总投影长度直接就是 aₓ·b̂ₓ + aᵧ·b̂ᵧ！',
+        formula: '||a||·cosθ = aₓ·b̂ₓ + aᵧ·b̂ᵧ',
+      },
+      4: {
+        title: '第 4 步：如果 b 不是单位向量，两边乘 ||b||',
+        desc: '把等式两边同时乘以 ||b||（这里以 ||b|| = 2 为例），左边变成几何定义，右边 ||b||·b̂ₓ 就是 bₓ，||b||·b̂ᵧ 就是 bᵧ。',
+        formula: '||a||·||b||·cosθ = aₓ·bₓ + aᵧ·bᵧ',
+      },
+    };
+
+    function draw() {
+      const deg = Number(el('alphaSlider').value);
+      const rad = (deg * Math.PI) / 180;
+      const c = Math.cos(rad);
+      const s = Math.sin(rad);
+      el('alphaVal').textContent = `${deg}°`;
+
+      document.querySelectorAll('.step-btn').forEach((btn) => {
+        btn.classList.toggle('active', Number(btn.dataset.step) === currentStep);
+      });
+
+      const d1 = ax * c;
+      const d2 = ay * s;
+      const dSum = d1 + d2;
+      const mult = currentStep === 4 ? bScale : 1;
+
+      el('numX').textContent = (d1 * mult).toFixed(3);
+      el('numY').textContent = (d2 * mult).toFixed(3);
+      el('numSum').textContent = (dSum * mult).toFixed(3);
+      el('numGeom').textContent = (aLen * mult * ((ax * c + ay * s) / aLen)).toFixed(3);
+      el('geomLabel').textContent = currentStep === 4 ? '||a||·||b||·cosθ (||b||=2)' : '||a||·cosθ';
+
+      const info = stepInfo[currentStep];
+      el('stepTitle').textContent = info.title;
+      el('stepDesc').textContent = info.desc;
+      el('formulaBox').textContent = info.formula;
+
+      const A = toSvg(ax, ay);
+      const Ax = toSvg(ax, 0);
+      const Bhat = toSvg(c, s);
+      const bEnd = toSvg(c * 2.95, s * 2.95);
+      const P1 = toSvg(d1 * c, d1 * s);
+      const P2 = toSvg(dSum * c, dSum * s);
+
+      el('bAxis').setAttribute('x1', O.x);
+      el('bAxis').setAttribute('y1', O.y);
+      el('bAxis').setAttribute('x2', bEnd.x);
+      el('bAxis').setAttribute('y2', bEnd.y);
+
+      el('vecA').setAttribute('x1', O.x);
+      el('vecA').setAttribute('y1', O.y);
+      el('vecA').setAttribute('x2', A.x);
+      el('vecA').setAttribute('y2', A.y);
+      el('aLabel').setAttribute('x', A.x + 5);
+      el('aLabel').setAttribute('y', A.y - 4);
+
+      el('vecBhat').setAttribute('x1', O.x);
+      el('vecBhat').setAttribute('y1', O.y);
+      el('vecBhat').setAttribute('x2', Bhat.x);
+      el('vecBhat').setAttribute('y2', Bhat.y);
+      el('bhatLabel').setAttribute('x', Bhat.x - 14 * s);
+      el('bhatLabel').setAttribute('y', Bhat.y - 10 * c);
+
+      el('vecAx').setAttribute('x1', O.x);
+      el('vecAx').setAttribute('y1', O.y);
+      el('vecAx').setAttribute('x2', Ax.x);
+      el('vecAx').setAttribute('y2', Ax.y);
+      el('axLabel').setAttribute('x', (O.x + Ax.x) / 2 - 12);
+      el('axLabel').setAttribute('y', O.y + 18);
+
+      el('vecAy').setAttribute('x1', Ax.x);
+      el('vecAy').setAttribute('y1', Ax.y);
+      el('vecAy').setAttribute('x2', A.x);
+      el('vecAy').setAttribute('y2', A.y);
+      el('ayLabel').setAttribute('x', Ax.x + 6);
+      el('ayLabel').setAttribute('y', (Ax.y + A.y) / 2 + 4);
+
+      const showProj = currentStep >= 2;
+      el('projGroup').style.display = showProj ? '' : 'none';
+      if (showProj) {
+        el('drop1').setAttribute('x1', Ax.x);
+        el('drop1').setAttribute('y1', Ax.y);
+        el('drop1').setAttribute('x2', P1.x);
+        el('drop1').setAttribute('y2', P1.y);
+
+        el('drop2').setAttribute('x1', A.x);
+        el('drop2').setAttribute('y1', A.y);
+        el('drop2').setAttribute('x2', P2.x);
+        el('drop2').setAttribute('y2', P2.y);
+
+        const q = 7;
+        const n = { x: s, y: -c };
+        const r1a = { x: P1.x - c * q, y: P1.y + s * q };
+        const r1b = { x: r1a.x + n.x * q, y: r1a.y - n.y * q };
+        const r1c = { x: P1.x + n.x * q, y: P1.y - n.y * q };
+        el('right1').setAttribute('points', `${r1a.x},${r1a.y} ${r1b.x},${r1b.y} ${r1c.x},${r1c.y}`);
+
+        const sgn = ay * c - ax * s >= 0 ? -1 : 1;
+        const r2a = { x: P2.x - c * q, y: P2.y + s * q };
+        const r2b = { x: r2a.x + sgn * n.x * q, y: r2a.y - sgn * n.y * q };
+        const r2c = { x: P2.x + sgn * n.x * q, y: P2.y - sgn * n.y * q };
+        el('right2').setAttribute('points', `${r2a.x},${r2a.y} ${r2b.x},${r2b.y} ${r2c.x},${r2c.y}`);
+
+        el('segX').setAttribute('x1', O.x);
+        el('segX').setAttribute('y1', O.y);
+        el('segX').setAttribute('x2', P1.x);
+        el('segX').setAttribute('y2', P1.y);
+
+        el('segY').setAttribute('x1', P1.x);
+        el('segY').setAttribute('y1', P1.y);
+        el('segY').setAttribute('x2', P2.x);
+        el('segY').setAttribute('y2', P2.y);
+
+        el('p1Dot').setAttribute('cx', P1.x);
+        el('p1Dot').setAttribute('cy', P1.y);
+        el('p2Dot').setAttribute('cx', P2.x);
+        el('p2Dot').setAttribute('cy', P2.y);
+
+        const m1 = toSvg(d1 * 0.5 * c - 0.16 * s, d1 * 0.5 * s + 0.16 * c);
+        el('segXLabel').setAttribute('x', m1.x - 14);
+        el('segXLabel').setAttribute('y', m1.y);
+        el('segXLabel').textContent = currentStep === 2 ? 'aₓ·proj(î)' : 'aₓ·b̂ₓ';
+
+        const m2 = toSvg((d1 + d2 * 0.5) * c - 0.18 * s, (d1 + d2 * 0.5) * s + 0.18 * c);
+        el('segYLabel').setAttribute('x', m2.x - 12);
+        el('segYLabel').setAttribute('y', m2.y);
+        el('segYLabel').textContent = currentStep === 2 ? 'aᵧ·proj(ĵ)' : 'aᵧ·b̂ᵧ';
+      }
+
+      const showTotal = currentStep >= 3;
+      el('totalGroup').style.display = showTotal ? '' : 'none';
+      if (showTotal) {
+        const off = 0.36;
+        const ts = toSvg(-off * s, off * c);
+        const te = toSvg(dSum * c - off * s, dSum * s + off * c);
+        el('totalLine').setAttribute('x1', ts.x);
+        el('totalLine').setAttribute('y1', ts.y);
+        el('totalLine').setAttribute('x2', te.x);
+        el('totalLine').setAttribute('y2', te.y);
+
+        const t1a = toSvg(-(off - 0.06) * s, (off - 0.06) * c);
+        const t1b = toSvg(-(off + 0.06) * s, (off + 0.06) * c);
+        el('tickStart').setAttribute('x1', t1a.x);
+        el('tickStart').setAttribute('y1', t1a.y);
+        el('tickStart').setAttribute('x2', t1b.x);
+        el('tickStart').setAttribute('y2', t1b.y);
+
+        const t2a = toSvg(dSum * c - (off - 0.06) * s, dSum * s + (off - 0.06) * c);
+        const t2b = toSvg(dSum * c - (off + 0.06) * s, dSum * s + (off + 0.06) * c);
+        el('tickEnd').setAttribute('x1', t2a.x);
+        el('tickEnd').setAttribute('y1', t2a.y);
+        el('tickEnd').setAttribute('x2', t2b.x);
+        el('tickEnd').setAttribute('y2', t2b.y);
+
+        const tm = toSvg(dSum * 0.5 * c - (off + 0.14) * s, dSum * 0.5 * s + (off + 0.14) * c);
+        el('totalLabel').setAttribute('x', Math.max(10, tm.x - 42));
+        el('totalLabel').setAttribute('y', Math.max(18, tm.y));
+        el('totalLabel').textContent = currentStep === 4 ? '×||b|| → aₓbₓ + aᵧbᵧ' : '总投影 = aₓb̂ₓ + aᵧb̂ᵧ';
+      }
+    }
+
+    document.querySelectorAll('.step-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        currentStep = Number(btn.dataset.step);
+        draw();
+      });
+    });
+    el('alphaSlider').addEventListener('input', draw);
+    draw();
+  </script>
+</body>
+</html>

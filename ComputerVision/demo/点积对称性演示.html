@@ -1,0 +1,305 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>点积对称性演示：为什么单位轴在 b̂ 上的投影等于 bₓ</title>
+  <style>
+    :root {
+      --bg: #f7f8fa;
+      --card: #ffffff;
+      --border: #e2e5ea;
+      --text: #1f2329;
+      --muted: #646a73;
+      --blue: #2563eb;
+      --orange: #ea580c;
+      --subtle: #f2f4f7;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 28px 16px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+    }
+    .container {
+      max-width: 780px;
+      margin: 0 auto;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 22px 24px;
+      box-shadow: 0 2px 10px rgba(0, 0, 0, 0.04);
+    }
+    h1 {
+      margin: 0 0 6px;
+      font-size: 18px;
+    }
+    .subtitle {
+      margin: 0 0 16px;
+      font-size: 13px;
+      color: var(--muted);
+    }
+    .controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding-bottom: 14px;
+      margin-bottom: 16px;
+      border-bottom: 1px solid var(--border);
+      font-size: 13px;
+    }
+    .control-item {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      color: var(--muted);
+    }
+    input[type="range"] {
+      width: 150px;
+      accent-color: var(--blue);
+    }
+    .mono {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-variant-numeric: tabular-nums;
+    }
+    .main {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 20px;
+    }
+    svg {
+      width: 100%;
+      max-width: 380px;
+      height: auto;
+      flex-shrink: 0;
+      user-select: none;
+    }
+    .info {
+      flex: 1;
+      min-width: 240px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      font-size: 13px;
+    }
+    .box {
+      padding: 12px 14px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      line-height: 1.55;
+    }
+    .box-title {
+      font-weight: 600;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      margin-bottom: 4px;
+    }
+    .dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      display: inline-block;
+    }
+    .muted { color: var(--muted); }
+    .result {
+      padding: 10px 14px;
+      border-radius: 8px;
+      background: var(--subtle);
+      font-size: 13px;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>点积对称性：为什么单位 X 轴在 b̂ 上的投影等于 bₓ</h1>
+    <p class="subtitle">拖动滑块改变夹角 α，观察蓝、橙两个直角三角形如何沿虚线对称轴（α/2）镜像重合。</p>
+
+    <div class="controls">
+      <label class="control-item">
+        <span>夹角 α</span>
+        <input id="angleSlider" type="range" min="15" max="75" value="38" />
+        <span id="angleVal" class="mono" style="color:var(--text);width:36px;">38°</span>
+      </label>
+      <label class="control-item" style="cursor:pointer;">
+        <input id="bisectorToggle" type="checkbox" checked style="accent-color:var(--blue);" />
+        <span>显示对称轴 (α/2)</span>
+      </label>
+    </div>
+
+    <div class="main">
+      <svg id="scene" viewBox="0 0 340 265">
+        <defs>
+          <marker id="arr-i" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 0 1 L 10 5 L 0 9 z" fill="#ea580c" />
+          </marker>
+          <marker id="arr-b" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 0 1 L 10 5 L 0 9 z" fill="#2563eb" />
+          </marker>
+        </defs>
+
+        <line x1="30" y1="220" x2="310" y2="220" stroke="#cbd5e1" stroke-width="1.2" />
+        <line x1="55" y1="242" x2="55" y2="20" stroke="#cbd5e1" stroke-width="1.2" />
+        <text x="312" y="224" font-size="12" fill="#64748b">X</text>
+        <text x="50" y="14" font-size="12" fill="#64748b">Y</text>
+
+        <path d="M 245 220 A 190 190 0 0 0 55 30" fill="none" stroke="#cbd5e1" stroke-width="1" stroke-dasharray="4 4" />
+
+        <line id="bisectorLine" stroke="#64748b" stroke-width="1.2" stroke-dasharray="5 4" opacity="0.75" />
+        <text id="bisectorLabel" font-size="11" fill="#64748b">对称轴</text>
+
+        <polygon id="tri1" fill="#2563eb" fill-opacity="0.12" />
+        <polygon id="tri2" fill="#ea580c" fill-opacity="0.12" />
+
+        <line id="drop1" stroke="#2563eb" stroke-width="1.6" stroke-dasharray="4 3" />
+        <line id="drop2" stroke="#ea580c" stroke-width="1.6" stroke-dasharray="4 3" />
+
+        <polyline id="right1" fill="none" stroke="#2563eb" stroke-width="1.2" />
+        <polyline id="right2" fill="none" stroke="#ea580c" stroke-width="1.2" />
+
+        <line id="proj1" stroke="#2563eb" stroke-width="4" stroke-linecap="round" opacity="0.88" />
+        <line id="proj2" stroke="#ea580c" stroke-width="4" stroke-linecap="round" opacity="0.88" />
+
+        <path id="angleArc" fill="none" stroke="#334155" stroke-width="1.2" opacity="0.7" />
+        <text id="angleLabel" font-size="12" fill="#334155">α</text>
+
+        <line id="vecI" stroke="#ea580c" stroke-width="2.4" marker-end="url(#arr-i)" />
+        <line id="vecB" stroke="#2563eb" stroke-width="2.4" marker-end="url(#arr-b)" />
+
+        <circle cx="55" cy="220" r="3" fill="#1f2329" />
+        <circle id="p1Dot" r="3" fill="#2563eb" />
+        <circle id="p2Dot" r="3" fill="#ea580c" />
+
+        <text x="41" y="236" font-size="12" fill="#1f2329">O</text>
+        <text x="242" y="238" font-size="12" font-weight="600" fill="#ea580c">î (1,0)</text>
+        <text id="bLabel" font-size="12" font-weight="600" fill="#2563eb">b̂ (bₓ, bᵧ)</text>
+        <text id="p1Label" font-size="12" font-weight="600" fill="#2563eb">bₓ</text>
+        <text id="p2Label" font-size="12" font-weight="600" fill="#ea580c">proj</text>
+      </svg>
+
+      <div class="info">
+        <div class="box">
+          <div class="box-title"><span class="dot" style="background:var(--blue)"></span>b̂ 投影到 X 轴（蓝色三角形）</div>
+          <div class="muted mono">斜边 = 1，邻边 = 1 × cos α = <strong id="val1" style="color:var(--text)">0.788</strong></div>
+          <div class="muted">这就是 b̂ 的横坐标 <strong>bₓ</strong>。</div>
+        </div>
+
+        <div class="box">
+          <div class="box-title"><span class="dot" style="background:var(--orange)"></span>î 投影到 b̂ 上（橙色三角形）</div>
+          <div class="muted mono">斜边 = 1，邻边 = 1 × cos α = <strong id="val2" style="color:var(--text)">0.788</strong></div>
+          <div class="muted">两个三角形斜边都是 1、锐角都是 α，沿 <strong>α/2</strong> 镜像对称、完全全等。</div>
+        </div>
+
+        <div class="result mono">
+          结论：<strong>proj<sub>b̂</sub>(î) = bₓ = <span id="valEq">0.788</span></strong>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const O = { x: 55, y: 220 };
+    const R = 190;
+    const toSvg = (x, y) => ({ x: O.x + x * R, y: O.y - y * R });
+    const el = (id) => document.getElementById(id);
+
+    function draw() {
+      const deg = Number(el('angleSlider').value);
+      const rad = (deg * Math.PI) / 180;
+      const c = Math.cos(rad);
+      const s = Math.sin(rad);
+
+      el('angleVal').textContent = `${deg}°`;
+      el('val1').textContent = c.toFixed(3);
+      el('val2').textContent = c.toFixed(3);
+      el('valEq').textContent = c.toFixed(3);
+
+      const I = toSvg(1, 0);
+      const B = toSvg(c, s);
+      const P1 = toSvg(c, 0);
+      const P2 = toSvg(c * c, c * s);
+
+      el('vecI').setAttribute('x1', O.x);
+      el('vecI').setAttribute('y1', O.y);
+      el('vecI').setAttribute('x2', I.x);
+      el('vecI').setAttribute('y2', I.y);
+
+      el('vecB').setAttribute('x1', O.x);
+      el('vecB').setAttribute('y1', O.y);
+      el('vecB').setAttribute('x2', B.x);
+      el('vecB').setAttribute('y2', B.y);
+
+      el('tri1').setAttribute('points', `${O.x},${O.y} ${P1.x},${P1.y} ${B.x},${B.y}`);
+      el('tri2').setAttribute('points', `${O.x},${O.y} ${P2.x},${P2.y} ${I.x},${I.y}`);
+
+      el('drop1').setAttribute('x1', B.x);
+      el('drop1').setAttribute('y1', B.y);
+      el('drop1').setAttribute('x2', P1.x);
+      el('drop1').setAttribute('y2', P1.y);
+
+      el('drop2').setAttribute('x1', I.x);
+      el('drop2').setAttribute('y1', I.y);
+      el('drop2').setAttribute('x2', P2.x);
+      el('drop2').setAttribute('y2', P2.y);
+
+      el('proj1').setAttribute('x1', O.x);
+      el('proj1').setAttribute('y1', O.y);
+      el('proj1').setAttribute('x2', P1.x);
+      el('proj1').setAttribute('y2', P1.y);
+
+      el('proj2').setAttribute('x1', O.x);
+      el('proj2').setAttribute('y1', O.y);
+      el('proj2').setAttribute('x2', P2.x);
+      el('proj2').setAttribute('y2', P2.y);
+
+      el('p1Dot').setAttribute('cx', P1.x);
+      el('p1Dot').setAttribute('cy', P1.y);
+      el('p2Dot').setAttribute('cx', P2.x);
+      el('p2Dot').setAttribute('cy', P2.y);
+
+      const q = 8;
+      el('right1').setAttribute('points', `${P1.x - q},${P1.y} ${P1.x - q},${P1.y - q} ${P1.x},${P1.y - q}`);
+      const r2a = { x: P2.x + (-c) * q, y: P2.y - (-s) * q };
+      const r2b = { x: r2a.x + s * q, y: r2a.y - (-c) * q };
+      const r2c = { x: P2.x + s * q, y: P2.y - (-c) * q };
+      el('right2').setAttribute('points', `${r2a.x},${r2a.y} ${r2b.x},${r2b.y} ${r2c.x},${r2c.y}`);
+
+      const ar = 38;
+      el('angleArc').setAttribute('d', `M ${O.x + ar} ${O.y} A ${ar} ${ar} 0 0 0 ${O.x + Math.cos(rad) * ar} ${O.y - Math.sin(rad) * ar}`);
+      el('angleLabel').setAttribute('x', O.x + Math.cos(rad / 2) * (ar + 14) - 4);
+      el('angleLabel').setAttribute('y', O.y - Math.sin(rad / 2) * (ar + 14) + 4);
+
+      const showBis = el('bisectorToggle').checked;
+      el('bisectorLine').style.display = showBis ? '' : 'none';
+      el('bisectorLabel').style.display = showBis ? '' : 'none';
+      const bisEnd = toSvg(Math.cos(rad / 2) * 1.18, Math.sin(rad / 2) * 1.18);
+      el('bisectorLine').setAttribute('x1', O.x);
+      el('bisectorLine').setAttribute('y1', O.y);
+      el('bisectorLine').setAttribute('x2', bisEnd.x);
+      el('bisectorLine').setAttribute('y2', bisEnd.y);
+      el('bisectorLabel').setAttribute('x', bisEnd.x - 10);
+      el('bisectorLabel').setAttribute('y', bisEnd.y - 6);
+
+      const bLbl = toSvg(c * 1.07, s * 1.07);
+      el('bLabel').setAttribute('x', Math.min(272, bLbl.x + 2));
+      el('bLabel').setAttribute('y', Math.max(20, bLbl.y - 2));
+
+      el('p1Label').setAttribute('x', O.x + (c * R) / 2 - 7);
+      el('p1Label').setAttribute('y', O.y + 18);
+
+      const mid2 = toSvg(c * c * 0.5 - s * 0.11, c * s * 0.5 + c * 0.11);
+      el('p2Label').setAttribute('x', mid2.x - 12);
+      el('p2Label').setAttribute('y', mid2.y);
+    }
+
+    el('angleSlider').addEventListener('input', draw);
+    el('bisectorToggle').addEventListener('change', draw);
+    draw();
+  </script>
+</body>
+</html>
